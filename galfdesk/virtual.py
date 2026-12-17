@@ -1467,6 +1467,39 @@ class VirtualTurn(DesktopTurn):
             return f"已选择“{label[:30]}”。已回读，状态为已选中" if state else f"“{label[:30]}”仍未选中"
         return f"“{label[:30]}”现在{'已勾选' if state else '未勾选'}。已回读复选框状态"
 
+    def snap_point(self, a):
+        """A coordinate click just beside a link or button becomes a click on that control.
+
+        Models often estimate a link's position from the frame and miss by a few dozen pixels
+        (pager links, nav bars). Only a unique, clearly nearest, non-destructive control within
+        60 x 24 px qualifies; the click then re-checks the control's identity at its own center.
+        """
+        from .planner import _ONE_SHOT
+
+        if not self.target or type(a.get("x")) is not int or type(a.get("y")) is not int:
+            return None
+        try:
+            x, y = point(self.runtime.screen.rect, a["x"], a["y"])
+        except ValueError:
+            return None
+        roles = ("button", "hyperlink", "tabitem", "listitem", "menuitem", "treeitem", "checkbox", "radiobutton")
+        near = sorted(
+            ((e["x"] - x) ** 2 + (e["y"] - y) ** 2, i, e)
+            for i, e in self.elements.items()
+            if e.get("runtime_id")
+            and not e.get("offscreen")
+            and not e.get("wecom")
+            and e.get("role") in roles
+            and abs(e["x"] - x) <= 60
+            and abs(e["y"] - y) <= 24
+        )
+        if not near or (len(near) > 1 and near[0][0] * 2.2 >= near[1][0]):
+            return None
+        _, index, elem = near[0]
+        if _ONE_SHOT.search(" ".join(str(elem.get(k) or "") for k in ("name", "label"))):
+            return None
+        return index
+
     async def dispatch_control(self, name, a):
         r = self.runtime
         elem = self.elements.get(a.get("id"))
@@ -1499,6 +1532,10 @@ class VirtualTurn(DesktopTurn):
                 elem["editable"] = True  # a search box: fall through to typing
         if r.system_pointer and name == "pointer_gesture":
             return await pointer_events.execute(self, a)
+        if r.system_pointer and name == "click_point" and a.get("button", "left") == "left":
+            snapped = self.snap_point(a)
+            if snapped is not None:
+                name, a, elem = "click_control", {"id": snapped, "button": "left"}, self.elements[snapped]
         if r.system_pointer and name in screen_input.POINTER:
             return await screen_input.pointer_action(self, name, a, elem)
         if (

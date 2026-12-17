@@ -60,3 +60,31 @@ def test_follows_even_after_the_binding_was_released(desk):
     turn._bound_hwnd = 10
     virtual.VirtualTurn._follow_dialog(turn)
     assert bound == [20] and turn.dialog_owner == 10
+
+
+def snap_turn(elements):
+    return NS(
+        target={"hwnd": 1},
+        elements=elements,
+        runtime=NS(screen=NS(rect=(0, 0, 1001, 1001))),
+    )
+
+
+def test_a_near_miss_snaps_to_the_link():
+    turn = snap_turn({4: {"runtime_id": [1, 4], "role": "hyperlink", "name": "第 3 页", "x": 530, "y": 560}})
+    assert virtual.VirtualTurn.snap_point(turn, {"x": 500, "y": 565}) == 4
+
+
+def test_never_snaps_onto_a_submit_button():
+    turn = snap_turn({4: {"runtime_id": [1, 4], "role": "button", "name": "提交报名", "x": 530, "y": 560}})
+    assert virtual.VirtualTurn.snap_point(turn, {"x": 505, "y": 560}) is None
+
+
+def test_ambiguous_neighbours_do_not_snap():
+    turn = snap_turn(
+        {
+            4: {"runtime_id": [1, 4], "role": "hyperlink", "name": "第 2 页", "x": 470, "y": 560},
+            5: {"runtime_id": [1, 5], "role": "hyperlink", "name": "第 3 页", "x": 530, "y": 560},
+        }
+    )
+    assert virtual.VirtualTurn.snap_point(turn, {"x": 500, "y": 560}) is None
