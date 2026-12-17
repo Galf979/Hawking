@@ -677,6 +677,48 @@ def _control_box(api, lib, hwnd, identity, scroll):
     return box.left, box.top, box.right, box.bottom
 
 
+def toggle_control(hwnd: int, hint: dict) -> bool:
+    """Tick/untick an observed checkbox or select a radio button through UI Automation.
+
+    Same effect as a click, without depending on where a small box or its label sits.
+    Returns the state read back afterwards.
+    """
+    if not hint or hint.get("role") not in ("checkbox", "radiobutton") or not hint.get("runtime_id"):
+        raise ValueError("目标不是可核实的复选框或单选框")
+    return _query(_toggle_control, hwnd, tuple(hint["runtime_id"]), hint["role"])
+
+
+def _toggle_control(api, lib, hwnd, identity, role):
+    root, kinds = _snapshot(api, lib, hwnd)
+    found = [
+        path[-1][0]
+        for path in _walk(root, kinds)
+        if _runtime_id(path[-1][0], lib) == identity and path[-1][1] in ("CheckBox", "RadioButton")
+    ]
+    if len(found) != 1:
+        raise UnresolvedTarget("原控件已移动或消失，未操作")
+    node = found[0]
+    if not node.CurrentIsEnabled or node.CurrentIsPassword:
+        raise _Rejected("目标控件不可用")
+    if role == "radiobutton":
+        item = _pattern(node, lib, "SelectionItem")
+        if item is None:
+            raise _Rejected("指定控件不支持所需操作")
+        if not item.CurrentIsSelected:
+            _deliver(item.Select)
+    else:
+        toggle = _pattern(node, lib, "Toggle")
+        if toggle is None:
+            raise _Rejected("指定控件不支持所需操作")
+        _deliver(toggle.Toggle)
+    for _ in range(4):
+        threading.Event().wait(0.06)
+        state = _checked(node, lib)
+        if state is not None:
+            return state
+    return False
+
+
 class EditableField(ValueError):
     """An editable combobox (search box, autocomplete). Type into it instead of selecting."""
 

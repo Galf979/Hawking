@@ -1448,9 +1448,35 @@ class VirtualTurn(DesktopTurn):
             return f"已选中下拉选项“{option[:30]}”。已回读下拉框，内容一致"
         return f"已选择下拉选项“{option[:30]}”，请核对下拉框的显示"
 
+    async def toggle_box(self, elem):
+        """Tick/untick a checkbox or pick a radio by identity, then report the read-back state."""
+        r = self.runtime
+        h = self.identity(self.target)
+        xy = self.hit((elem["x"], elem["y"]))
+        await self.confirm(("勾选 " if elem["role"] == "checkbox" else "选择 ") + elem["name"][:30], xy=xy)
+        state = await r.inject(self, r.io.toggle_control, *xy, elem, focus=h)
+        label = elem.get("label") or elem["name"]
+        if elem["role"] == "radiobutton":
+            return f"已选择“{label[:30]}”。已回读，状态为已选中" if state else f"“{label[:30]}”仍未选中"
+        return f"“{label[:30]}”现在{'已勾选' if state else '未勾选'}。已回读复选框状态"
+
     async def dispatch_control(self, name, a):
         r = self.runtime
         elem = self.elements.get(a.get("id"))
+        if (
+            name == "click_control"
+            and elem
+            and elem.get("role") in ("checkbox", "radiobutton")
+            and elem.get("runtime_id")
+            and not elem.get("offscreen")
+            and a.get("button", "left") == "left"
+            and isinstance(r.io, BackgroundDesktop)
+        ):
+            try:
+                return await self.toggle_box(elem)
+            except (accessibility.UnresolvedTarget, ValueError) as exc:
+                if "不支持" not in str(exc):
+                    raise  # an unsupported box falls back to a physical click below
         if (
             name == "write_text"
             and elem

@@ -618,6 +618,16 @@ class BackgroundDesktop(NativeDesktop):
         self.point = (x, y)
         accessibility.dispatch_at(root.hwnd, x, y, semantic=hint, check=check)
 
+    def toggle_control(self, x, y, hint):
+        """Tick a checkbox or select a radio through UI Automation. No pointer input."""
+        self.reset_input()
+        self._auto_entry = False
+        root = self._validate()
+        if (x, y) != (hint["x"], hint["y"]):
+            raise ValueError("目标不是可核实的复选框或单选框")
+        self.point = (x, y)
+        return accessibility.toggle_control(root.hwnd, hint)
+
     def select_option(self, x, y, hint, option):
         """Choose one dropdown option through UI Automation. No pointer or keyboard input."""
         self.reset_input()
