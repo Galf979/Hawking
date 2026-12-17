@@ -477,8 +477,8 @@ def _one_shot_step(turn, name, args):
 
 # Committing a form or a payment, sending or publishing: done once per page in a task.
 _SUBMIT = re.compile(
-    r"提交|报名|下单|支付|付款|购买|结算|发送|发出|发布|上传|转账"
-    r"|\b(?:submit|send|pay|buy|order|checkout|publish|upload)\b",
+    r"提交|报名|下单|支付|付款|购买|结算|发送|发出|发布|上传|转账|加入购物车|加购"
+    r"|\b(?:submit|send|pay|buy|order|checkout|publish|upload|add to cart)\b",
     re.I,
 )
 

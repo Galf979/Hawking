@@ -184,3 +184,11 @@ def test_ticking_the_consent_box_is_not_held_by_the_submit_review():
     )
     assert planner.unticked_boxes(turn, "click_control", {"id": 10}) == []
     assert planner.unticked_boxes(turn, "click_control", {"id": 5}) == ["我已阅读并同意活动须知"]
+
+
+def test_adding_the_same_product_again_is_the_same_commit():
+    turn = NS(target={"title": "数码商城"}, elements={14: {"role": "button", "name": "加入购物车 运动 无线耳机 S1", "runtime_id": [7]}},
+              runtime=NS(screen=NS(rect=None)))
+    first = planner.commit_key(turn, "click_control", {"id": 14})
+    turn.elements[14] = {**turn.elements[14], "runtime_id": [99]}  # the page was reloaded
+    assert planner.commit_key(turn, "click_control", {"id": 14}) == first
