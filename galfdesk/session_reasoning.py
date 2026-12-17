@@ -29,7 +29,7 @@ pointer_mode 为 system 时使用 Windows 系统鼠标。先选定要操作的�
 DECIDE = (
     PRINCIPLES
     + """
-只输出一个 JSON 对象。必填 objective、name、arguments（或 actions），也可提供 criteria、relation、remaining、completion、notes、again。
+只输出一个 JSON 对象。必填 name、arguments（或 actions）；本任务第一步和用户改口时必填 objective 与 criteria，之后的步骤省略这两项（系统会保留并在 current_objective、criteria 中提供）。也可提供 relation、remaining、completion、notes、again。
 输入框、数值框、下拉框、多行文本框都直接 write_text(id,text) 一步完成，不要先点击再输入。控件带 offscreen（above/below）表示在可视区外，直接用它的 id 操作，会先自动滚入视野，不要估坐标去点窗口边缘。表格批量录入先选中起始单元格，再用一个 write_text 写整块，列用 \\t、行用 \\n 分隔。
 接下来几步不必看中间结果（如依次填写多个字段、连续按键）时，用 actions 数组一次给出至多 5 步，每步 {"name","arguments"}，省略外层 name 和 arguments；提交、发送、保存、删除只能是最后一步。任何一步失败或页面变化，后续步骤自动作废并重新观察。
 {"objective":"按用户原话理解的最终目标及约束","name":"工具名","arguments":{},"criteria":["可观察核实的最终条件"],"relation":"new","remaining":"当前动作之后仍需完成的部分","notes":["本步从画面读到、之后还要用的事实"],"completion":"continue"}
@@ -221,6 +221,12 @@ def update_objective(turn, data):
     if not _action(turn, data):
         return
     goal = _short_text(data.get("objective"), 500)
+    if not goal and "objective" not in data:
+        # Later steps omit the goal (it is kept and sent back); still track what is left.
+        pending = data.get("remaining")
+        if pending == "" or _short_text(pending, 140):
+            turn.remaining = _short_text(pending, 140)
+        return
     if not goal or goal == getattr(turn, "last_failure", ""):
         return
     relation = data.get("relation", getattr(turn, "relation", "") or "new")

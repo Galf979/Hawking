@@ -424,3 +424,13 @@ def test_own_cut_may_be_pasted_into_a_folder_view(monkeypatch):
 def test_user_clipboard_still_needs_a_text_field(monkeypatch):
     with pytest.raises(ValueError):
         _paste(monkeypatch, copied=None)
+
+
+def test_later_steps_may_omit_the_goal(monkeypatch):
+    from galfdesk import session_reasoning
+
+    monkeypatch.setattr(session_reasoning, "_action", lambda turn, data: True)
+    turn = NS(model_objective="填表并提交", criteria=["已提交"], remaining="填城市", trail=[])
+    session_reasoning.update_objective(turn, {"name": "write_text", "remaining": "点提交"})
+    assert turn.model_objective == "填表并提交" and turn.criteria == ["已提交"]
+    assert turn.remaining == "点提交"
