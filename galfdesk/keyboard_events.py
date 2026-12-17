@@ -66,12 +66,33 @@ SYSTEM_KEYS = (
     "alt+down",
     "shift+f3",
     "shift+f10",
+    # Common non-destructive shortcuts: new folder / private window, search, print dialog,
+    # downloads, find in files, filter, properties, tab or style by number. Deliberately
+    # absent: ctrl+d (Explorer delete), alt+f4, ctrl+q, ctrl+shift+delete, ctrl+shift+esc.
+    "ctrl+shift+n",
+    "ctrl+e",
+    "ctrl+p",
+    "ctrl+j",
+    "ctrl+shift+f",
+    "ctrl+shift+l",
+    "alt+enter",
+    *(f"ctrl+{i}" for i in range(1, 10)),
+    # Number entry without an edit box (calculators): digits and keypad operators.
+    # Letters stay excluded: a bare letter is a command shortcut in many apps.
+    *(str(i) for i in range(10)),
+    "add",
+    "subtract",
+    "multiply",
+    "divide",
+    "decimal",
 )
 
 KEY_SEQUENCE = function(
     "key_sequence",
     "在已核实的同一前台窗口执行 1 到 10 个按键组合。组合间用空格分隔，如 home shift+end。每组立即释放，"
-    "仅使用 press 支持的按键。不要组合多步提交，切换窗口后重新观察。复制或粘贴须为用户当前明确要求，且放在最后。",
+    "仅使用 press 支持的按键。不要组合多步提交，切换窗口后重新观察。复制或粘贴须为用户当前明确要求，且放在最后。"
+    "计算器等没有输入框的数字输入用数字键 0-9 和 add、subtract、multiply、divide、decimal，等号用 enter，"
+    "如 1 2 8 add 2 5 6 enter。",
     {"keys": prop("一行按键，小写，修饰键与主键用 + 连接，组合间用空格分隔")},
 )
 CLIPBOARD = function(
@@ -92,6 +113,7 @@ _ALIASES = {
     "ins": "insert",
     "=": "plus",
     "-": "minus",
+    "*": "multiply",
 }
 _SUBMIT = frozenset(("enter", "return", "ctrl+enter", "shift+enter"))
 _CLIP_REQUEST = {

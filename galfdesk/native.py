@@ -125,6 +125,12 @@ _KEYS = {
     ",": 0xBC,
     ".": 0xBE,
     "/": 0xBF,
+    # Numeric keypad operators: calculators and number entry. "+" separates chord parts.
+    "add": 0x6B,
+    "subtract": 0x6D,
+    "multiply": 0x6A,
+    "divide": 0x6F,
+    "decimal": 0x6E,
     **{chr(n).lower(): n for n in (*range(48, 58), *range(65, 91))},
     **{f"f{i + 1}": C.VK_F1 + i for i in range(24)},
 }

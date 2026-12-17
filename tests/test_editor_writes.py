@@ -117,3 +117,94 @@ async def test_form_field_still_takes_one_write(session):
     ]
     await planner.Planner("姓名填王小明").continue_task(turn)
     assert texts(turn) == ["王小明"]
+
+
+@pytest.mark.parametrize("chord", ["ctrl+shift+n", "ctrl+e", "alt+enter", "ctrl+3"])
+def test_common_shortcuts_are_allowed(chord):
+    from galfdesk import keyboard_events
+
+    assert keyboard_events.validate_sequence(chord) == (chord,)
+
+
+@pytest.mark.parametrize("chord", ["ctrl+d", "alt+f4", "ctrl+q", "ctrl+shift+delete", "ctrl+shift+esc"])
+def test_destructive_shortcuts_stay_blocked(chord):
+    from galfdesk import keyboard_events
+
+    with pytest.raises(ValueError):
+        keyboard_events.validate_sequence(chord)
+
+
+def _moving_view(turn, label):
+    """Each click changes a visible readout, as a calculator display does."""
+    turn.elements[3] = {"runtime_id": [42, 3], "role": "button", "name": label}
+    clicks = []
+    original = turn.apply.side_effect
+
+    async def execute(batch):
+        result = await original(batch)
+        clicks.append(1)
+        turn.snapshot = {"active": "模拟", "controls": [{"role": "text", "name": "7" * len(clicks)}]}
+        return result
+
+    turn.apply.side_effect = execute
+    turn.observe = AsyncMock(side_effect=lambda: turn.snapshot)
+
+
+def clicks(turn):
+    return [name for name, _ in turn.sent].count("click_control")
+
+
+@pytest.mark.asyncio
+async def test_plain_button_repeats_once_the_view_moves_on(session):
+    turn, response = session
+    _moving_view(turn, "七")
+    again = {**step("click_control", id=3), "again": True}
+    response.side_effect = [step("click_control", id=3), again, again, step("finish", summary="777")]
+    await planner.Planner("连按三次七").continue_task(turn)
+    assert clicks(turn) == 3
+
+
+@pytest.mark.asyncio
+async def test_unchanged_view_blocks_a_repeat(session):
+    turn, response = session
+    turn.elements[3] = {"runtime_id": [42, 3], "role": "button", "name": "七"}
+    response.side_effect = [step("click_control", id=3)] * 2 + [step("finish", summary="7")]
+    await planner.Planner("按七").continue_task(turn)
+    assert clicks(turn) == 1
+
+
+@pytest.mark.asyncio
+async def test_submit_never_repeats(session):
+    turn, response = session
+    _moving_view(turn, "提交报名")
+    again = {**step("click_control", id=3), "again": True}
+    response.side_effect = [step("click_control", id=3), again, step("finish", summary="已提交")]
+    await planner.Planner("提交").continue_task(turn)
+    assert clicks(turn) == 1
+
+
+@pytest.mark.parametrize("keys", ["1 2 8 add 2 5 6 enter", "3 multiply 4 divide 2", "1 decimal 5", "1 * 2"])
+def test_number_entry_sequences(keys):
+    from galfdesk import keyboard_events, native
+
+    chords = keyboard_events.validate_sequence(keys)
+    assert all(native._keys(k) for k in chords)
+
+
+@pytest.mark.asyncio
+async def test_repeat_needs_a_declared_intent(session):
+    turn, response = session
+    _moving_view(turn, "七")
+    response.side_effect = [step("click_control", id=3)] * 2 + [step("finish", summary="7")]
+    await planner.Planner("按七").continue_task(turn)
+    assert clicks(turn) == 1
+
+
+@pytest.mark.asyncio
+async def test_toggle_never_repeats(session):
+    turn, response = session
+    _moving_view(turn, "展开详情")
+    again = {**step("click_control", id=3), "again": True}
+    response.side_effect = [step("click_control", id=3), again, step("finish", summary="已展开")]
+    await planner.Planner("展开详情").continue_task(turn)
+    assert clicks(turn) == 1

@@ -15,6 +15,8 @@ from .contract import contains_key
 from .desktop import parse
 from .runtime import ProtocolFailure
 
+# Text targets with a stable UIA identity: free-text fields, dropdowns, document editors.
+FIELDS = {"edit", "combobox", "document"}
 READ = {"observe", "focus_window", "find_app", *perception.NAMES}
 EXIT = {"answer", "finish", "clarify", "stop", "ignore"}
 # Executor semantics, independent of the application and of the words the user used.
@@ -190,6 +192,9 @@ class Controller:
         self._seed_finish_prompt = False
         self.effects = []
         self.sent = set()
+        self.sent_views = {}  # signature -> view when it was dispatched
+        self.candidate_view = None
+        self.editor_texts = {}  # document field -> {(text, mode)}
         self.frame_scope = "none"
         self.decision = None
         self.proposal = None
@@ -372,7 +377,7 @@ class Controller:
         t = self.t
         if number is not None:
             item = t.elements.get(number) or {}
-            if not t.target or item.get("role") != "edit" or not item.get("runtime_id"):
+            if not t.target or item.get("role") not in FIELDS or not item.get("runtime_id"):
                 return None
             return identity(t), tuple(item["runtime_id"])
         if (
@@ -388,6 +393,32 @@ class Controller:
     def can_correct(self, number):
         key = self._field(number)
         return bool(key in self.edits and self.edits[key] and key not in self.used_corrections)
+
+    def _editor_edit(self, number, args):
+        """A different write to a document editor is normal editing, not a duplicate input."""
+        item = self.t.elements.get(number) or {} if number is not None else {}
+        edit = (args.get("text"), args.get("mode") or "insert")
+        return (
+            item.get("role") == "document"
+            and self.write_target in self.editor_texts
+            and edit not in self.editor_texts[self.write_target]
+        )
+
+    def _view(self):
+        from .planner import _view_key
+
+        return _view_key(self.t)
+
+    def _may_repeat(self, name, args, signature):
+        from .planner import REPEATABLE, _repeatable
+
+        t = self.t
+        if name not in REPEATABLE or self.restrict or getattr(t, "pending_change", None):
+            return False
+        if getattr(t, "uncertain", None):
+            return False
+        again = (self.decision or {}).get("again") is True
+        return _repeatable(self.t, name, args, self.sent_views.get(signature), again)
 
     def propose(self, result):
         self.proposal = result
@@ -625,6 +656,8 @@ class Controller:
         signature = _key(t, name, args)
         if (signature, identity(t)) in self.refused_candidates:
             return self._reject("当前对象的同一候选动作已被否定，请依据最新状态换一种方案。")
+        if signature in self.sent and name not in CREATE and self._may_repeat(name, args, signature):
+            self.sent.discard(signature)
         if signature in self.sent or (name in CREATE and any(item[0] == name for item in self.sent)):
             return self._reject("同一动作已派发，不可重复。请观察结果或选择不同的操作。")
         if self.decision is None and not self.qwen_only and name != "write_row":
@@ -639,6 +672,7 @@ class Controller:
                 and args.get("points", "").strip().lower() == "clear"
             ):
                 self.candidate = signature
+                self.candidate_view = self._view()
                 return None
             return self._reject(
                 "用户要求撤回，创建新成果不能撤销旧状态。请查找原操作的真实逆操作。", rejected=name
@@ -648,7 +682,9 @@ class Controller:
             self.write_target = self._field(number, args)
             if self.unidentified_write or (self.edits and not self.write_target):
                 return self._reject("无法区分前后输入框，需重新定位，不能再次写入。")
-            if self.write_target in self.edits:
+            if self.write_target in self.edits and self._editor_edit(number, args):
+                pass  # a different edit of the same document (append, rewrite a line)
+            elif self.write_target in self.edits:
                 corrected = args["text"]
                 if (
                     not self.can_correct(number)
@@ -669,6 +705,7 @@ class Controller:
             if refusal := await self._pin_window(name, args):
                 return refusal
         self.candidate = signature
+        self.candidate_view = self._view()
         return None
 
     def _finish_check(self, args):
@@ -1035,6 +1072,7 @@ class Controller:
             name in MUTABLE or name in ("click_point", "click_control", "web_open", "web_search")
         ):
             self.sent.add(self.candidate)
+            self.sent_views[self.candidate] = self.candidate_view
         proof = self._proof(name, args)
         if name == "write_text" and not self.write_target:
             self.unidentified_write = True
@@ -1042,6 +1080,10 @@ class Controller:
             self.edits[self.write_target] = (
                 args["text"] if proof and args.get("mode") == "replace" else None
             )
+            if (t.elements.get(args.get("id")) or {}).get("role") == "document":
+                self.editor_texts.setdefault(self.write_target, set()).add(
+                    (args.get("text"), args.get("mode") or "insert")
+                )
         self.evidence_after = max(
             getattr(t, "dispatched_at", 0) or 0, started, getattr(t, "effect_at", 0) or 0
         )

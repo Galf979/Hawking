@@ -261,6 +261,53 @@ def _remember_notes(turn, notes):
     del kept[:-_NOTES]
 
 
+_ONE_SHOT = re.compile(
+    r"提交|发送|发出|删除|移除|清空|支付|付款|购买|下单|结算|确认|确定|保存|另存|发布|上传|登录|退出|关闭"
+    r"|安装|卸载|同意|允许|授权|转账|\b(?:submit|send|delete|remove|pay|buy|order|checkout|confirm|ok"
+    r"|save|publish|upload|sign ?in|log ?in|install|allow|accept)\b",
+    re.I,
+)
+
+
+_ONE_SHOT_KEYS = frozenset(
+    ("enter", "return", "ctrl+enter", "shift+enter", "delete", "ctrl+delete", "ctrl+backspace")
+)
+REPEATABLE = frozenset(("click_control", "press", "key_sequence", "focus_window"))
+
+
+_TOGGLE = re.compile(r"展开|收起|折叠|播放|暂停|开关|勾选|全选|显示|隐藏|静音|\b(?:expand|collapse|play|pause|toggle|mute|show|hide)\b", re.I)
+
+
+def _repeatable(turn, name, args, before, again=False):
+    """May the same operation run again in this turn?
+
+    Switching back to another window is always safe. A plain control or key may repeat only
+    when the model declares it (`again`) and the UI has visibly moved on since the last one:
+    calculator keys, next-page arrows, quantity steppers. A repeat while the view is unchanged
+    (effect unknown), a toggle (a second press undoes the first), a submit/send/delete/pay/
+    confirm control, or a submitting or deleting key is still refused.
+    """
+    if name == "focus_window":
+        window = getattr(turn, "windows", {}).get(args.get("window"))
+        current = (getattr(turn, "target", None) or {}).get("hwnd")
+        return bool(window and current and window.get("hwnd") != current)
+    if not again or before is None or before == _view_key(turn):
+        return False
+    if name == "click_control":
+        node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
+        label = " ".join(str(node.get(k) or "") for k in ("name", "label")) if node else ""
+        return bool(node) and not _ONE_SHOT.search(label) and not _TOGGLE.search(label)
+    if name in ("press", "key_sequence"):
+        from .keyboard_events import normalize_chord
+
+        try:
+            chords = [normalize_chord(k) for k in str(args.get("keys", "")).split()]
+        except ValueError:
+            return False
+        return bool(chords) and not _ONE_SHOT_KEYS.intersection(chords)
+    return False
+
+
 def _editor(turn, args):
     """A document editor (Notepad, Word) where several distinct writes are normal editing."""
     node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
@@ -440,6 +487,7 @@ class Planner:
         relocated = turn._plan_relocated
         after = time.perf_counter() if turn.trail else 0
         written = set()
+        pressed = {}  # click signature -> view when it was dispatched
         # Text already sent to each document editor. A document may take several
         # different writes (append lines, rewrite a line); an identical write may not.
         edits = {}
@@ -1083,6 +1131,15 @@ class Planner:
                 records.append("此输入框已写入或无法区分。不要重复填写，请核对其他明确指定的目标。")
                 continue
             if (
+                name in REPEATABLE
+                and (signature in used or effect in turn._plan_effects)
+                and not (restricted or getattr(turn, "pending_change", None))
+                and not getattr(turn, "uncertain", None)
+                and _repeatable(turn, name, args, pressed.get(signature), cmd.get("again") is True)
+            ):
+                used.discard(signature)
+                turn._plan_effects.discard(effect)
+            if (
                 signature in used
                 or effect in turn._plan_effects
                 or (name == "click_point" and (signature, revision, point_view) in used)
@@ -1135,6 +1192,8 @@ class Planner:
                     continue
             started = time.perf_counter()
             last_read = None
+            if name in REPEATABLE:
+                pressed[signature] = _view_key(turn)
             prior_view = (
                 _view_key(turn) if controller and name in ("observe", *perception.NAMES) else None
             )
