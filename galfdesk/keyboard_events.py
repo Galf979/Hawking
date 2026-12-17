@@ -85,14 +85,15 @@ SYSTEM_KEYS = (
     "multiply",
     "divide",
     "decimal",
+    "plus",  # the = key: a calculator's equals, a plain "=" in text; never a submit
 )
 
 KEY_SEQUENCE = function(
     "key_sequence",
     "在已核实的同一前台窗口执行 1 到 10 个按键组合。组合间用空格分隔，如 home shift+end。每组立即释放，"
     "仅使用 press 支持的按键。不要组合多步提交，切换窗口后重新观察。复制或粘贴须为用户当前明确要求，且放在最后。"
-    "计算器等没有输入框的数字输入用数字键 0-9 和 add、subtract、multiply、divide、decimal，等号用 enter，"
-    "如 1 2 8 add 2 5 6 enter。",
+    "计算器等没有输入框的数字输入用数字键 0-9 和 add、subtract、multiply、divide、decimal，"
+    "中间的等号用 equals（enter 只能放最后），如 1 2 8 add 2 5 6 equals multiply 3 enter。",
     {"keys": prop("一行按键，小写，修饰键与主键用 + 连接，组合间用空格分隔")},
 )
 CLIPBOARD = function(
@@ -114,6 +115,8 @@ _ALIASES = {
     "=": "plus",
     "-": "minus",
     "*": "multiply",
+    "equals": "plus",
+    "equal": "plus",
 }
 _SUBMIT = frozenset(("enter", "return", "ctrl+enter", "shift+enter"))
 _CLIP_REQUEST = {

@@ -38,7 +38,7 @@ _INPUTS = {
     "Spinner": "数值框",
     "Slider": "滑块",
 }
-_MULTILINE_HEIGHT = 64  # physical pixels; a single-line box is ~30-45 px even at 150%
+_MULTILINE_HEIGHT = 96  # physical pixels, about three lines; used when no aria hint exists
 _LABELLED_FIELDS = {"ComboBox", "Spinner", "Slider", "DataItem"}  # never free-text Edit fields
 _PRIVATE_LABEL = re.compile(r"https?://|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)")
 _SECRET = re.compile(r"\b(?:sk-|ark-|bearer\s+)\S{6,}|(?:token|password|api[_ -]?key)\s*[:=]", re.I)
@@ -457,7 +457,7 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
             if _PRIVATE_LABEL.search(label):
                 label = ""
         hint = {"role": role.lower(), "name": name, "x": x, "y": y}
-        if role == "Edit" and box.bottom - box.top >= _MULTILINE_HEIGHT:
+        if role == "Edit" and _multiline(node, box):
             hint["multiline"] = True  # a textarea: an editor, like a document
         if role in ("CheckBox", "RadioButton") and (state := _checked(node, library)) is not None:
             hint["checked"] = state  # a tiny tick is often invisible in a frame diff
@@ -475,6 +475,17 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
         if len(result) >= limit:
             break
     return result
+
+
+def _multiline(node, box):
+    """Chromium states it (aria multiline=true); native boxes fall back to ~3 lines of height."""
+    try:
+        aria = (node.CurrentAriaProperties or "").lower()
+    except _UI_ERROR:
+        aria = ""
+    if "multiline=" in aria:
+        return "multiline=true" in aria
+    return box.bottom - box.top >= _MULTILINE_HEIGHT
 
 
 def _checked(node, lib):
@@ -568,6 +579,38 @@ def _validate_node(api, base, node, x, y):
             return
         cursor = walker.GetParentElement(cursor)
     raise _Rejected(_RECHECK)
+
+
+def control_box(hwnd: int, hint: dict):
+    """The live bounds (left, top, right, bottom) of an observed control, found by identity."""
+    if not hint or not hint.get("runtime_id"):
+        return None
+    return _query(_control_box, hwnd, tuple(hint["runtime_id"]), False)
+
+
+def scroll_into_view(hwnd: int, hint: dict):
+    """Ask the provider to scroll a control into view. Returns its new bounds or None."""
+    if not hint or not hint.get("runtime_id"):
+        return None
+    return _query(_control_box, hwnd, tuple(hint["runtime_id"]), True)
+
+
+def _control_box(api, lib, hwnd, identity, scroll):
+    root, kinds = _snapshot(api, lib, hwnd)
+    node = next(
+        (path[-1][0] for path in _walk(root, kinds) if _runtime_id(path[-1][0], lib) == identity),
+        None,
+    )
+    if node is None:
+        return None
+    if scroll:
+        item = _pattern(node, lib, "ScrollItem")
+        if item is None:
+            return None
+        _deliver(item.ScrollIntoView)
+        threading.Event().wait(0.25)
+    box = node.CurrentBoundingRectangle
+    return box.left, box.top, box.right, box.bottom
 
 
 class EditableField(ValueError):

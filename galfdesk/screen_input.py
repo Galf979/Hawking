@@ -2,6 +2,7 @@
 
 import asyncio
 import ctypes
+import math
 import os
 import re
 import threading
@@ -515,6 +516,55 @@ async def perform(turn, action, xy, **options):
         turn._clicked_focus = None
 
 
+_VIEW_MARGIN = 12
+
+
+def _fits(box, rect, margin=_VIEW_MARGIN):
+    left, top, width, height = rect
+    return (
+        box[0] >= left + margin
+        and box[2] <= left + width - margin
+        and box[1] >= top + margin
+        and box[3] <= top + height - margin
+    )
+
+
+async def _into_view(turn, elem, rect):
+    """Bring a partly hidden control fully into view before a physical click or typing.
+
+    Long pages leave fields half below the window edge, where a click lands on the frame
+    and is refused. Try the provider's ScrollIntoView, then the wheel. The click that
+    follows still re-checks the control's identity at the new point.
+    """
+    if not elem or not elem.get("runtime_id") or not rect or not turn.target:
+        return elem
+    hwnd = turn.target["hwnd"]
+    query = turn.runtime.ui_query
+    try:
+        box = await query(accessibility.control_box, hwnd, elem)
+        if not box or _fits(box, rect):
+            return elem
+        moved = await query(accessibility.scroll_into_view, hwnd, elem)
+        if moved and moved != box:
+            box = moved
+        if not _fits(box, rect):
+            left, top, width, height = rect
+            below = box[3] - (top + height - _VIEW_MARGIN)
+            above = (top + _VIEW_MARGIN) - box[1]
+            overflow = below if below > 0 else -above
+            steps = max(1, min(10, math.ceil(abs(overflow) / 100)))
+            anchor = (min(max(elem["x"], left + 40), left + width - 40), top + int(height * 0.6))
+            await perform(turn, "scroll", anchor, steps=steps if overflow > 0 else -steps)
+            await asyncio.sleep(0.15)
+            box = await query(accessibility.control_box, hwnd, elem)
+            if not box:
+                return elem
+    except (ValueError, InterruptedError, OSError, *accessibility._UI_ERROR):
+        return elem
+    center = ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+    return {**elem, "x": center[0], "y": center[1]} if _fits(box, rect, 0) else elem
+
+
 async def pointer_action(turn, name, args, elem):
     direct_xy = None
     if not turn.target and name in ("click_point", "move", "scroll"):
@@ -525,6 +575,7 @@ async def pointer_action(turn, name, args, elem):
     if "id" in args:
         if not elem:
             raise ValueError("原控件已移动或消失，未操作")
+        elem = await _into_view(turn, elem, rect)
         xy = (elem["x"], elem["y"])
     elif direct_xy is not None:
         xy = direct_xy
@@ -1071,6 +1122,7 @@ async def keyboard_action(turn, name, args, elem):
             and not searchable
         ):
             raise ValueError("请从当前画面选择普通输入框，或直接传输入框坐标 x,y")
+        elem = await _into_view(turn, elem, turn.rectangle)
         await perform(turn, "click", (elem["x"], elem["y"]), hint=elem)
         await asyncio.sleep(0.05)
         clicked_focus = True

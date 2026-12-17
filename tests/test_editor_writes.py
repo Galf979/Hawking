@@ -385,3 +385,15 @@ async def test_batch_variants_are_understood(session, shape):
     response.side_effect = [shape(steps), step("finish", summary="已填写")]
     await planner.Planner("填表").continue_task(turn)
     assert [n for n, _ in turn.sent] == ["write_text", "write_text", "finish"]
+
+
+def test_equals_key_types_the_equal_sign():
+    from galfdesk import keyboard_events, native
+
+    chords = keyboard_events.validate_sequence("1 2 8 add 2 5 6 equals multiply 3 enter")
+    assert "plus" in chords and chords[-1] == "enter"
+    assert native._keys("plus") == [0xBB]
+
+
+def test_add_to_cart_is_one_shot():
+    assert planner._ONE_SHOT.search("加入购物车 运动 无线耳机 S1")

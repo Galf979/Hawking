@@ -263,7 +263,7 @@ def _remember_notes(turn, notes):
 
 
 _ONE_SHOT = re.compile(
-    r"提交|发送|发出|删除|移除|清空|支付|付款|购买|下单|结算|确认|确定|保存|另存|发布|上传|登录|退出|关闭"
+    r"提交|发送|发出|删除|移除|清空|支付|付款|购买|下单|结算|加入购物车|加购|确认|确定|保存|另存|发布|上传|登录|退出|关闭"
     r"|安装|卸载|同意|允许|授权|转账|\b(?:submit|send|delete|remove|pay|buy|order|checkout|confirm|ok"
     r"|save|publish|upload|sign ?in|log ?in|install|allow|accept)\b",
     re.I,

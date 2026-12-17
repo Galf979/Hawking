@@ -124,12 +124,19 @@ def launch(argv, match, timeout=20.0):
 
 
 def settle(hwnd, rect=None):
-    """Restore and place a scenario window on the primary display without activating it."""
+    """Place a scenario window without activating it, fully inside its display.
+
+    Moving a window to a monitor with another DPI makes the app rescale itself
+    (WM_DPICHANGED), which pushed Edge 370 px below the screen. Place it twice:
+    the second move happens on the target monitor and keeps the size.
+    """
     if rect:
         x, y, w, h = rect
-        win32gui.SetWindowPos(
-            hwnd, 0, x, y, w, h, win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
-        )
+        for _ in range(2):
+            win32gui.SetWindowPos(
+                hwnd, 0, x, y, w, h, win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+            )
+            time.sleep(0.4)
 
 
 def kill(pid):
