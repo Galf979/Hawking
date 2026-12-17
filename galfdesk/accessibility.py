@@ -480,7 +480,7 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
 def _multiline(node, box):
     """Chromium states it (aria multiline=true); native boxes fall back to ~3 lines of height."""
     try:
-        aria = (node.CurrentAriaProperties or "").lower()
+        aria = (getattr(node, "CurrentAriaProperties", "") or "").lower()
     except _UI_ERROR:
         aria = ""
     if "multiline=" in aria:
