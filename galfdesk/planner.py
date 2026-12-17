@@ -1368,7 +1368,9 @@ class Planner:
                 if controller:
                     controller.note("duplicate_action")
                     faults += 1
-                if name not in ("write_text", "click_control") or (
+                # Basic input tools stay available: the repeat itself is refused, a different
+                # key or point may still be the way forward.
+                if name not in ("write_text", "click_control", "click_point", "press", "key_sequence", "pointer_gesture") or (
                     name == getattr(turn, "last_failure_name", "")
                     and _safe_miss(getattr(turn, "last_failure", ""))
                 ):

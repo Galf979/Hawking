@@ -504,16 +504,29 @@ async def perform(turn, action, xy, **options):
     turn.dispatched_at = time.perf_counter()
     if hasattr(r.screen, "window"):
         r.screen.window.previous = None
-    if (
-        action == "click"
-        and options.get("button", "left") == "left"
-        and options.get("count", 1) == 1
-        and not options.get("modifiers")
-    ):
+    if _typing_point(action, options):
         turn._clicked_focus = (h, turn.dispatched_at, xy, win["pid"], original)
         turn._clicked_revision = revision
     else:
         turn._clicked_focus = None
+
+
+_NOT_TYPING_TARGETS = frozenset(
+    ("button", "splitbutton", "menuitem", "hyperlink", "listitem", "treeitem", "tabitem", "checkbox",
+     "radiobutton", "headeritem")
+)
+def _typing_point(action, options):
+    """Does this click show where typing lands next? A plain left click on a field or on an
+    unknown point does; a button, menu item, link or list row never does (a Rename button
+    opens its editor elsewhere)."""
+    hint = options.get("hint") or {}
+    return (
+        action == "click"
+        and options.get("button", "left") == "left"
+        and options.get("count", 1) == 1
+        and not options.get("modifiers")
+        and hint.get("role") not in _NOT_TYPING_TARGETS
+    )
 
 
 _VIEW_MARGIN = 12

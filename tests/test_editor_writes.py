@@ -507,3 +507,26 @@ async def test_an_unconfirmed_send_is_never_resent_by_another_route(session):
         pass  # a stalled, observe-only turn may end with a failure; it must not resend
     assert ("press", {"keys": "enter"}) not in turn.sent
     assert turn._restricted_one_shot is True
+
+
+@pytest.mark.asyncio
+async def test_a_refused_repeat_key_does_not_ban_other_keys(session):
+    turn, response = session
+    turn.runtime.model_led = True
+    from galfdesk.virtual import SYSTEM_SCHEMA
+
+    names = ("click_control", "write_text", "press", "observe", "stop", "finish")
+    turn.schema = {name: SYSTEM_SCHEMA[name] for name in names}
+    turn.model_options = {"tools": [{"name": n, "description": n} for n in names]}
+    response.side_effect = [
+        {**step("press", keys="f2"), "objective": "重命名", "criteria": ["已改名"]},
+        step("press", keys="f2"),  # an exact repeat: refused
+        step("press", keys="esc"),  # another key is still allowed
+        step("stop", summary="停"),
+    ]
+    try:
+        await planner.Planner("把文件改个名").continue_task(turn)
+    except Exception:
+        pass
+    keys = [args.get("keys") for name, args in turn.sent if name == "press"]
+    assert keys == ["f2", "esc"]

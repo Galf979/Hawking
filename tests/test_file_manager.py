@@ -269,3 +269,12 @@ def test_a_menu_paste_follows_the_ctrl_v_rules(monkeypatch):
 def test_a_partly_entered_block_is_not_called_unsent():
     assert planner._ambiguous("已写入前 2 行，结果未确认，未输入其余行")
     assert not planner._ambiguous("未确认普通可编辑输入框，未向其他区域发送按键")
+
+
+def test_only_a_field_or_a_bare_point_tells_where_typing_lands():
+    assert si._typing_point("click", {})
+    assert si._typing_point("click", {"hint": {"role": "edit"}})
+    assert not si._typing_point("click", {"hint": {"role": "button", "name": "重命名"}})
+    assert not si._typing_point("click", {"hint": {"role": "listitem"}})
+    assert not si._typing_point("click", {"modifiers": "ctrl"})
+    assert not si._typing_point("click", {"count": 2})
