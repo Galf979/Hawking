@@ -1607,6 +1607,13 @@ class Planner:
                 # Only explicit non-delivery is scoped to this particular page.
                 # Uncertain / sent effects keep the stronger whole-turn fence.
                 used.add((signature, revision, point_view))
+            elif (
+                not answer.get("ok")
+                and dispatched < started
+                and _NOT_SENT.search(str(answer.get("feedback") or ""))
+                and not _PARTLY_SENT.search(str(answer.get("feedback") or ""))
+            ):
+                pass  # nothing reached the app ("未点击", "未输入"): the same step may run later
             else:
                 used.add(signature)
             if name == "write_text" and answer.get("ok"):

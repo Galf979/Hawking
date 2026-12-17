@@ -608,3 +608,26 @@ async def test_a_wrong_write_may_be_replaced_once_with_the_users_words(session):
     ]
     await planner.Planner("把 report.docx 重命名为 年度报告.docx").continue_task(turn)
     assert texts(turn) == ["report", "年度报告.docx"]
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_never_reached_the_app_may_be_tried_again(session):
+    turn, response = session
+    outcomes = iter([{"ok": False, "feedback": "尚无可核实的新画面，未点击，请重新观察"}])
+
+    async def execute(batch):
+        (command,) = batch
+        turn.sent.append((command.name, json.loads(command.arguments)))
+        if command.name == "finish":
+            turn.result = {"mode": "finish"}
+        turn.trail.append((command.name, True))
+        return next(outcomes, {"ok": True, "feedback": "已输入"})
+
+    turn.apply = AsyncMock(side_effect=execute)
+    response.side_effect = [
+        step("write_text", id=2, text="星海科技"),
+        step("write_text", id=2, text="星海科技"),
+        step("finish", summary="已填写"),
+    ]
+    await planner.Planner("公司填星海科技").continue_task(turn)
+    assert texts(turn) == ["星海科技", "星海科技"]  # the first never reached the page
