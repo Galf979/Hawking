@@ -1,0 +1,1069 @@
+"""Bind a physical action to a visible window and the evidence that selected it."""
+
+import asyncio
+import ctypes
+import os
+import re
+import threading
+import time
+from contextlib import contextmanager, nullcontext
+from ctypes import wintypes
+
+import cv2
+import mss
+import numpy as np
+import pywintypes
+import win32con as C
+import win32gui as gui
+import win32process
+
+from . import accessibility, displays, keyboard_events, session_reasoning, turn_view
+from .desktop_screen import normal, point
+from .native import NativeDesktop, _at, _physical
+
+
+@contextmanager
+def _passthrough_own_overlays(runtime, points=None):
+    """Share short click-through leases across overlapping visibility and input checks."""
+    excluded = getattr(getattr(runtime, "screen", None), "excluded", None) or ()
+    if not excluded:
+        yield
+        return
+    leases = getattr(runtime, "_overlay_leases", None)
+    if leases is None:
+        runtime._overlay_leases = leases = {}
+    restored = []
+    # A live runtime has an I/O provider. Synthetic style-only hosts do not
+    # require a process lookup.
+    verify_owner = getattr(runtime, "io", None) is not None
+    try:
+        for h in list(excluded):
+            try:
+                if type(h) is not int or h <= 0 or not gui.IsWindow(h) or not gui.IsWindowVisible(h):
+                    continue
+                if verify_owner and win32process.GetWindowThreadProcessId(h)[1] != os.getpid():
+                    continue
+                if h in leases:
+                    leases[h][1] += 1
+                    restored.append(h)
+                    continue
+                ex = gui.GetWindowLong(h, C.GWL_EXSTYLE)
+                if not (ex & C.WS_EX_TRANSPARENT):
+                    added = (C.WS_EX_LAYERED | C.WS_EX_TRANSPARENT) & ~ex
+                    gui.SetWindowLong(h, C.GWL_EXSTYLE, ex | added)
+                    leases[h] = [added, 1]
+                    restored.append(h)
+            except (OSError, pywintypes.error):
+                continue
+        yield
+    finally:
+        for h in restored:
+            leases[h][1] -= 1
+            if leases[h][1]:
+                continue
+            added, _ = leases.pop(h)
+            try:
+                if gui.IsWindow(h) and (
+                    not verify_owner or win32process.GetWindowThreadProcessId(h)[1] == os.getpid()
+                ):
+                    current = gui.GetWindowLong(h, C.GWL_EXSTYLE)
+                    gui.SetWindowLong(h, C.GWL_EXSTYLE, current & ~added)
+            except (OSError, pywintypes.error):
+                pass
+
+
+POINTER = {"click_control", "click_point", "move", "drag", "scroll"}
+SYSTEM_KEYS = keyboard_events.SYSTEM_KEYS
+_CHANGED = "落点或前台已变化，未点击，请重新观察"
+_LOST_CONTROL = "原控件已移动或消失，未操作"
+
+
+def _point_on_display(rect, xy):
+    """Check a point against physical display coverage, including gaps at mixed DPI."""
+    left, top, width, height = rect
+    x, y = xy
+    if (
+        type(x) is not int
+        or type(y) is not int
+        or not left <= x < left + width
+        or not top <= y < top + height
+    ):
+        raise ValueError(_CHANGED)
+    layout = displays.current()
+    if layout is None:
+        return None
+    display = layout.at(x, y)
+    if not display:
+        raise ValueError(_CHANGED)
+    return display
+
+
+def _same_control(api, lib, win, xy, hint, embedded_pid=None):
+    """Read the UIA hit chain only when the action explicitly references an observed ID."""
+    root = api.ElementFromHandle(win["hwnd"])
+    if not root or root.CurrentProcessId != win["pid"]:
+        return False
+    cursor = api.ElementFromPoint(wintypes.POINT(*xy))
+    if embedded_pid and (
+        not cursor or cursor.CurrentProcessId != embedded_pid or not _within_window(api, cursor, win)
+    ):
+        return False
+    matched = False
+    document = hint.get("expected_document")
+    for _ in range(accessibility._MAX_DEPTH):
+        if (
+            not cursor
+            or not cursor.CurrentProcessId
+            or cursor.CurrentProcessId not in (win["pid"], embedded_pid)
+            or cursor.CurrentIsPassword
+            or cursor.CurrentIsOffscreen
+            or accessibility._SENSITIVE.search(cursor.CurrentClassName or "")
+        ):
+            return False
+        if api.CompareElements(cursor, root):
+            return matched and not document
+        if matched and document and cursor.CurrentControlType == lib.UIA_DocumentControlTypeId:
+            value = accessibility._pattern(cursor, lib, "Value")
+            if not value or not value.CurrentIsReadOnly or value.CurrentValue != document:
+                return False
+            document = None
+        if not matched and tuple(cursor.GetRuntimeId() or ()) == tuple(hint["runtime_id"]):
+            if not cursor.CurrentIsEnabled or not accessibility._contains(
+                cursor.CurrentBoundingRectangle, *xy
+            ):
+                return False
+            if hint.get("role") not in {"edit", "combobox", "document", "textbox", "spinner", "slider"}:
+                if cursor.CurrentControlType in {
+                    lib.UIA_EditControlTypeId,
+                    lib.UIA_ComboBoxControlTypeId,
+                    lib.UIA_DocumentControlTypeId,
+                }:
+                    return False
+                if accessibility._label(cursor) != hint.get("name"):
+                    return False
+            if hint.get("expected_href"):
+                if cursor.CurrentControlType != lib.UIA_HyperlinkControlTypeId:
+                    return False
+                href = accessibility._pattern(cursor, lib, "Value")
+                if not href or href.CurrentValue != hint["expected_href"]:
+                    return False
+            matched = True
+        cursor = api.RawViewWalker.GetParentElement(cursor)
+    return False
+
+
+def _embedded_control(api, lib, win, xy, pid):
+    """The native child and its accessible provider must agree on the hit."""
+    node = api.ElementFromPoint(wintypes.POINT(*xy))
+    return bool(
+        node
+        and node.CurrentProcessId == pid
+        and not node.CurrentIsOffscreen
+        and node.CurrentIsEnabled
+        and accessibility._contains(node.CurrentBoundingRectangle, *xy)
+        and _within_window(api, node, win)
+    )
+
+
+class _EmbeddedHits:
+    """Authenticated anchor hits for a single gesture, never shared across turns."""
+
+    def __init__(self, win, positions):
+        self.win = win
+        self.anchors = frozenset(positions)
+        self.pinned = {}
+        self.children = {}
+        for position in positions:
+            leaf = _at(wintypes.POINT(*position))
+            if not leaf:
+                raise ValueError(_CHANGED)
+            pid = win32process.GetWindowThreadProcessId(leaf)[1]
+            if pid != win["pid"]:
+                token = self._child(leaf, pid)
+                self.children[leaf] = token
+                self.pinned[position] = token
+
+    def _child(self, leaf, pid):
+        from .background import _birth
+
+        root = self.win["hwnd"]
+        if (
+            not pid
+            or pid in (self.win["pid"], os.getpid())
+            or leaf == root
+            or not gui.IsChild(root, leaf)
+            or gui.GetAncestor(leaf, C.GA_ROOT) != root
+            or not gui.IsWindowVisible(leaf)
+            or not gui.IsWindowEnabled(leaf)
+            or not gui.GetWindowLong(leaf, C.GWL_STYLE) & C.WS_CHILD
+            or gui.GetWindowLong(leaf, C.GWL_EXSTYLE) & C.WS_EX_TRANSPARENT
+        ):
+            raise ValueError(_CHANGED)
+        kind = gui.GetClassName(leaf)
+        if accessibility._SENSITIVE.search(kind) or (
+            accessibility._INPUT_CLASS.match(kind)
+            and gui.GetWindowLong(leaf, C.GWL_STYLE) & C.ES_PASSWORD
+        ):
+            raise ValueError("受保护的输入区域")
+        thread, owner = win32process.GetWindowThreadProcessId(leaf)
+        if owner != pid:
+            raise ValueError(_CHANGED)
+        return leaf, pid, thread, kind, _birth(pid)
+
+    def host_hit(self, xy):
+        return xy not in self.pinned
+
+    def permits(self, xy, pid):
+        leaf = _at(wintypes.POINT(*xy))
+        token = self.children.get(leaf)
+        return bool(
+            token
+            and (xy not in self.anchors or self.pinned.get(xy) == token)
+            and token == self._child(leaf, pid)
+        )
+
+    def validate(self):
+        for xy, token in self.pinned.items():
+            pid = token[1]
+            try:
+                if (
+                    not self.permits(xy, pid)
+                    or not accessibility._query(_embedded_control, self.win, xy, pid)
+                    or not self.permits(xy, pid)
+                ):
+                    raise ValueError(_CHANGED)
+            except (*accessibility._UI_ERROR, AttributeError, TypeError) as exc:
+                raise ValueError(_CHANGED) from exc
+
+
+def _patch_bounds(rect, xy):
+    display = _point_on_display(rect, xy)
+    left, top, w, h = rect
+    x, y = xy
+    right, bottom = left + w, top + h
+    if display:
+        x1, y1, x2, y2 = display.bounds
+        left, top = max(left, x1), max(top, y1)
+        right, bottom = min(right, x2), min(bottom, y2)
+    scale = display.scale if display else 1.0
+    dx, dy = round(38 * scale), round(23 * scale)
+    a, b = max(left, x - dx), max(top, y - dy)
+    width = min(right, x + dx + 1) - a
+    height = min(bottom, y + dy + 1) - b
+    if min(width, height) < 10:
+        raise ValueError(_CHANGED)
+    return a, b, width, height, scale
+
+
+def _patch(reader, rect, xy):
+    a, b, width, height, scale = _patch_bounds(rect, xy)
+    pixels = reader.grab(dict(left=a, top=b, width=width, height=height))
+    gray = cv2.cvtColor(np.asarray(pixels), cv2.COLOR_BGRA2GRAY)
+    if scale > 1:
+        return cv2.resize(
+            gray, (round(width / scale), round(height / scale)), interpolation=cv2.INTER_AREA
+        )
+    return gray
+
+
+def _aligned(reference, rect, xy, visible):
+    """Compare like areas of a scaled window frame and the actual physical display."""
+    left, top, width, height = rect
+    x, y, w, h, _ = _patch_bounds(rect, xy)
+    fh, fw = reference.shape[:2]
+    xs = round((x - left) * fw / width)
+    ys = round((y - top) * fh / height)
+    xe = round((x + w - left) * fw / width)
+    ye = round((y + h - top) * fh / height)
+    crop = reference[ys:ye, xs:xe]
+    if not crop.size or not visible.size:
+        return False
+    size = (min(32, crop.shape[1]), min(20, crop.shape[0]))
+    delta = cv2.absdiff(
+        cv2.resize(crop, size, interpolation=cv2.INTER_AREA),
+        cv2.resize(visible, size, interpolation=cv2.INTER_AREA),
+    )
+    # Reject a covered/replaced surface, not subpixel font hinting, JPEG
+    # artefacts, or a small focus/hover decoration.
+    return np.mean(delta > 52) < 0.38 and np.mean(delta > 105) < 0.20
+
+
+def _different(old, new):
+    if old.shape != new.shape:
+        return True
+    # Ignore hover shading or a blinking caret on the same control, retain moved text/overlays.
+    delta = cv2.absdiff(old, new)
+    if np.mean(delta > 28) < 0.14:
+        return False
+
+    def edges(a):
+        return cv2.Canny(a, 48, 112)
+
+    return np.mean(delta > 62) > 0.4 or np.mean(cv2.absdiff(edges(old), edges(new)) > 0) > 0.16
+
+
+@_physical()
+def _send(turn, win, rect, action, xy, options, revision, abort):
+    from .physical_pointer import perform
+
+    r = turn.runtime
+    options = dict(options)
+    hint = options.pop("hint", None)
+    reference = options.pop("reference", None)
+    positions = tuple(
+        dict.fromkeys(
+            pt for pt in (xy, options.get("end"), *(options.get("points") or ())) if pt is not None
+        )
+    )
+
+    def cancelled():
+        return (
+            not r.armed
+            or abort.is_set()
+            or getattr(r, "hold_until", 0) > time.monotonic()
+            or r.worker_stopped(turn, abort)
+            or r.fence.is_set()
+            or turn.generation != r.generation
+            or turn.speech_revision != revision
+            or turn.outdated_action()
+            or not displays.usable(turn.display_revision)
+            or r.io.target != win["hwnd"]
+            or not r.screen.permitted(win["hwnd"])
+        )
+
+    if cancelled():
+        raise InterruptedError
+    embedded = None
+    if isinstance(r.io, NativeDesktop):
+        try:
+            hits = _EmbeddedHits(win, positions)
+        except pywintypes.error as exc:
+            raise ValueError(_CHANGED) from exc
+        if hits.pinned:
+            embedded = options["embedded"] = hits
+    gray = None
+    wheel = action in ("scroll", "hscroll")
+    if reference and not wheel:
+        gray = cv2.imdecode(np.frombuffer(reference, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if gray is None:
+            raise ValueError(_CHANGED)
+    # A wheel event does not need to create a second capture engine.
+    with nullcontext() if wheel else mss.MSS() as reader:
+        samples = {}
+
+        def validate():
+            if cancelled():
+                raise InterruptedError
+            if r.io.foreground() != win["hwnd"] or r.io.window_info(win["hwnd"]) != win:
+                raise ValueError(_CHANGED)
+            for pos in positions:
+                if r.io.window_at(*pos) != win["hwnd"]:
+                    raise ValueError(_CHANGED)
+            if embedded:
+                embedded.validate()
+            # A hover preview may change pixels during pointer travel. Wheel
+            # events still require the same live window, geometry and hit test.
+            if wheel:
+                return
+            if samples and hint and hint.get("runtime_id"):
+                try:
+                    child = embedded.pinned.get(xy) if embedded else None
+                    if not accessibility._query(
+                        _same_control, win, xy, hint, child[1] if child else None
+                    ):
+                        raise ValueError(_LOST_CONTROL)
+                except (*accessibility._UI_ERROR, AttributeError, TypeError) as exc:
+                    raise ValueError(_LOST_CONTROL) from exc
+            last = options.get("end") or (options["points"][-1] if options.get("points") else None)
+            for pos in (xy, last):
+                if pos is None:
+                    continue
+                patch = _patch(reader, rect, pos)
+                if pos not in samples and gray is not None and not _aligned(gray, rect, pos, patch):
+                    raise ValueError(_CHANGED)
+                if pos in samples and _different(samples[pos], patch):
+                    raise ValueError(_CHANGED)
+                samples.setdefault(pos, patch)
+
+        perform(r.io, win, rect, action, xy, cancelled=cancelled, check=validate, **options)
+
+
+async def _autobind_from_desktop(turn, args):
+    """When viewing the un-bound full desktop, bind the window under (x, y) automatically."""
+    r = turn.runtime
+    desktop = getattr(r.screen, "desktop", None)
+    if (
+        turn.target
+        or "x" not in args
+        or "y" not in args
+        or desktop is None
+        or r.screen.allowed is not None
+        or getattr(turn, "decision_frame", None) is not None
+    ):
+        return None
+    revision = turn.speech_revision
+    desk_rect = tuple(getattr(desktop, "rect", None) or r.io.virtual_rect())
+    if desk_rect != tuple(r.io.virtual_rect()) or not displays.usable(turn.display_revision):
+        raise ValueError(_CHANGED)
+    xy = point(desk_rect, args["x"], args["y"])
+    _point_on_display(desk_rect, xy)
+    hwnd = r.io.window_at(*xy)
+    win = turn.allowed(hwnd) if hwnd else None
+    if not win:
+        return None
+    original = r.io.window_rect(hwnd)
+    _point_on_display(original, xy)
+    turn.dispatch_check()
+    await r.focus(turn, win)
+    turn.dispatch_check()
+    if (
+        turn.speech_revision != revision
+        or not displays.usable(turn.display_revision)
+        or r.screen.desktop is not desktop
+        or tuple(r.io.virtual_rect()) != desk_rect
+        or r.io.target != hwnd
+        or r.io.window_at(*xy) != hwnd
+        or r.io.window_info(hwnd) != win
+        or r.io.window_rect(hwnd) != original
+    ):
+        raise ValueError(_CHANGED)
+    turn.target = win
+    turn.rectangle = original
+    turn._desktop_bound_hit = True
+    return xy
+
+
+async def perform(turn, action, xy, **options):
+    r = turn.runtime
+    if not r.system_pointer or not r.armed or not turn.target:
+        raise ValueError("没有绑定可操作的窗口")
+    win = dict(turn.target)
+    h = turn.identity(win)
+    revision = turn.speech_revision
+    original = turn.rectangle
+    desktop_hit = bool(getattr(turn, "_desktop_bound_hit", False))
+    turn._desktop_bound_hit = False
+    _point_on_display(original, xy)
+    if r.io.foreground() != h:
+        await turn.present_selected(win)
+        turn.dispatch_check()
+        if turn.rectangle != original or r.io.foreground() != h:
+            raise ValueError(_CHANGED)
+    turn.identity(win)
+    if not r.screen.permitted(h) or r.io.window_info(h) != win:
+        raise ValueError(_CHANGED)
+    with _passthrough_own_overlays(r, (xy, options.get("end"), *(options.get("points") or ()))):
+        turn.hit(xy)
+        if options.get("end") is not None:
+            turn.hit(options["end"])
+        for pt in options.get("points") or ():
+            turn.hit(pt)
+        # Refuse coordinates from the combined/other view. A live voice tool has
+        # no Planner image, so use the latest independently screened bound frame.
+        reference = getattr(turn, "decision_frame", None)
+        if not reference:
+            after_ts = 0 if desktop_hit else getattr(turn, "effect_at", 0)
+            reference, scope = await turn_view.evidence_frame(turn, after=after_ts)
+            if not reference or scope != "window":
+                raise ValueError("尚无可核实的新画面，未点击，请重新观察")
+        turn.dispatch_check()
+        await r.before_action(turn)
+        turn.dispatch_check()
+        check_args = dict(zip(("x", "y"), normal(original, *xy), strict=True))
+        last = options.get("end") or (options["points"][-1] if options.get("points") else None)
+        if last:
+            check_args.update(zip(("end_x", "end_y"), normal(original, *last), strict=True))
+        if action not in ("scroll", "hscroll") and await session_reasoning.outdated(
+            turn, "drag" if last else "click_point", check_args, reference
+        ):
+            raise ValueError(_CHANGED)
+        turn.identity(win)
+        if turn.speech_revision != revision:
+            raise ValueError("原语音决定已失效，未点击")
+        if action in ("scroll", "hscroll"):
+            from .scroll_evidence import sample
+
+            axis = action == "hscroll"
+            pos = await sample(turn, xy, axis)
+            turn._wheel_origin = (xy, axis, original, pos) if pos else None
+            turn.dispatch_check()
+            turn.identity(win)
+        turn.first_action = turn.first_action or time.perf_counter()
+        if action not in ("scroll", "hscroll"):
+            options["reference"] = reference
+        abort = threading.Event()
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                r.operator, _send, turn, win, original, action, xy, options, revision, abort
+            )
+        finally:
+            abort.set()
+    turn.check()
+    turn.system_inputs = getattr(turn, "system_inputs", 0) + 1
+    turn.dispatched_at = time.perf_counter()
+    if hasattr(r.screen, "window"):
+        r.screen.window.previous = None
+    if (
+        action == "click"
+        and options.get("button", "left") == "left"
+        and options.get("count", 1) == 1
+        and not options.get("modifiers")
+    ):
+        turn._clicked_focus = (h, turn.dispatched_at, xy, win["pid"], original)
+        turn._clicked_revision = revision
+    else:
+        turn._clicked_focus = None
+
+
+async def pointer_action(turn, name, args, elem):
+    direct_xy = None
+    if not turn.target and name in ("click_point", "move", "scroll"):
+        direct_xy = await _autobind_from_desktop(turn, args)
+    rect = turn.rectangle
+    if not rect or not turn.target:
+        raise ValueError("先绑定目标窗口并观察最新画面")
+    if "id" in args:
+        if not elem:
+            raise ValueError("原控件已移动或消失，未操作")
+        xy = (elem["x"], elem["y"])
+    elif direct_xy is not None:
+        xy = direct_xy
+    elif "x" in args:
+        xy = point(rect, args["x"], args["y"])
+    elif name == "scroll":
+        xy = point(rect, 500, 500)
+    else:
+        raise ValueError("缺少落点")
+    with _passthrough_own_overlays(turn.runtime, (xy,)):
+        turn.hit(xy)
+    await turn.confirm("操作当前可见窗口", xy=xy)
+    if name in ("click_point", "click_control"):
+        button = args.get("button", "left")
+        await perform(
+            turn,
+            "click",
+            xy,
+            button=button if button in ("right", "middle") else "left",
+            count=2 if button == "double" else 1,
+            **({"hint": elem} if elem and elem.get("runtime_id") else {}),
+        )
+        return "系统鼠标已点击，请核对实际界面变化。"
+    if name == "scroll":
+        await perform(turn, "scroll", xy, steps=args["steps"])
+        return "系统鼠标已滚动，请核对内容变化。"
+    if name == "drag":
+        await perform(turn, "drag", xy, end=point(rect, args["end_x"], args["end_y"]))
+        return "系统鼠标已拖动，请核对结果。"
+    if name == "move":
+        await perform(turn, "move", xy)
+        return "系统鼠标已移动到指定位置。"
+    raise ValueError("未知鼠标动作")
+
+
+async def stroke_action(turn, points):
+    if not points or len(points) < 2:
+        raise ValueError("连续笔迹至少需要两个点")
+    await turn.confirm("在当前画布绘制连续笔迹", xy=points[0])
+    await perform(turn, "stroke", points[0], points=tuple(points))
+    return "系统鼠标已绘制连续笔迹"
+
+
+def _non_editable_control(lib, ctrl_type, aria):
+    if aria in ("button", "link", "checkbox", "radio", "menuitem", "tab", "switch"):
+        return True
+    blocked = {
+        getattr(lib, f"UIA_{name}ControlTypeId", None)
+        for name in (
+            "Button",
+            "Hyperlink",
+            "CheckBox",
+            "RadioButton",
+            "MenuItem",
+            "TabItem",
+            "TitleBar",
+            "MenuBar",
+            "ToolBar",
+            "ScrollBar",
+            "SplitButton",
+        )
+    }
+    blocked.discard(None)
+    return ctrl_type in blocked
+
+
+def _within_window(api, node, win):
+    base = api.ElementFromHandle(win["hwnd"])
+    if not base or base.CurrentProcessId != win["pid"] or base.CurrentIsPassword:
+        return False
+    same_pid = node.CurrentProcessId == win["pid"]
+    if same_pid and api.CompareElements(node, base):
+        return True
+    walker = getattr(api, "RawViewWalker", None)
+    if walker is None:
+        return False
+    cursor = node
+    reached_host_pid = same_pid
+    for _ in range(accessibility._MAX_DEPTH):
+        if (
+            not cursor
+            or cursor.CurrentIsPassword
+            or accessibility._SENSITIVE.search(getattr(cursor, "CurrentClassName", "") or "")
+        ):
+            return False
+        if cursor.CurrentProcessId == win["pid"]:
+            reached_host_pid = True
+        elif reached_host_pid or cursor.CurrentProcessId != node.CurrentProcessId:
+            return False
+        if api.CompareElements(cursor, base):
+            return reached_host_pid
+        cursor = walker.GetParentElement(cursor)
+    return False
+
+
+class _NoAutomation(Exception):
+    """No usable provider. Only a separate, verifiable native focus can substitute."""
+
+
+def _clicked_point(clicked):
+    return isinstance(clicked, tuple) and len(clicked) == 2
+
+
+def _native_focus(win, *, clicked=False, editing=False):
+    """Recheck the foreground input queue when an app exposes no UIA provider."""
+    state = accessibility._ThreadInfo()
+    state.size = ctypes.sizeof(state)
+    root = win["hwnd"]
+    if (
+        not ctypes.windll.user32.GetGUIThreadInfo(0, ctypes.byref(state))
+        or not state.focus
+        or state.menu
+        or state.move
+        or gui.GetForegroundWindow() != root
+    ):
+        raise ValueError("无法核实当前键盘焦点")
+    focus = state.focus
+    tid, pid = win32process.GetWindowThreadProcessId(focus)
+    if (
+        pid != win["pid"]
+        or gui.GetAncestor(focus, C.GA_ROOT) != root
+        or not gui.IsWindowEnabled(focus)
+        or not gui.IsWindowVisible(focus)
+    ):
+        raise ValueError("焦点不属于当前窗口")
+    cls = gui.GetClassName(focus)
+    if accessibility._SENSITIVE.search(cls) or accessibility._native_password():
+        raise ValueError("受保护的输入区域")
+    if editing:
+        edit = bool(accessibility._INPUT_CLASS.match(cls))
+        if edit and gui.GetWindowLong(focus, C.GWL_STYLE) & (C.ES_PASSWORD | C.ES_READONLY):
+            raise ValueError("输入区只读或受保护")
+        caret = bool(
+            state.caret
+            and (state.caret == focus or gui.IsChild(focus, state.caret))
+            and win32process.GetWindowThreadProcessId(state.caret)[1] == pid
+        )
+        hit = _at(wintypes.POINT(*clicked)) if _clicked_point(clicked) else None
+        if _clicked_point(clicked) and (
+            not hit
+            or (hit != focus and not gui.IsChild(focus, hit))
+            or win32process.GetWindowThreadProcessId(hit)[1] != pid
+        ):
+            raise ValueError("焦点控件不再包含原落点")
+        if cls.casefold() in {"button", "static", "syslink", "scrollbar", "toolbarwindow32"}:
+            raise ValueError("当前焦点不是编辑控件")
+        if not (edit or caret or hit == focus):
+            raise ValueError("没有可核实的编辑焦点")
+    return ("native", focus, tid, pid, cls)
+
+
+def _editor(api, lib, win, expected, verify, clicked_focus=False, submitting=False):
+    """Return only field identity and an optional equality bit, never the contents."""
+    node = api.GetFocusedElement()
+    if not node:
+        raise _NoAutomation
+    if (
+        node.CurrentIsPassword
+        or not node.CurrentIsEnabled
+        or node.CurrentIsOffscreen
+        or accessibility._SENSITIVE.search(node.CurrentClassName or "")
+    ):
+        raise ValueError("无法确认普通编辑区，未输入")
+    if not _within_window(api, node, win):
+        raise ValueError("无法确认输入框归属，未输入")
+    rid = tuple(node.GetRuntimeId() or ())
+    if not rid:
+        raise _NoAutomation
+    rerouted = expected and rid != tuple(expected)
+    if rerouted and not _clicked_point(clicked_focus):
+        raise ValueError("输入框焦点与目标不一致")
+    pattern = accessibility._pattern(node, lib, "Value")
+    if pattern and pattern.CurrentIsReadOnly:
+        raise ValueError("当前输入区域为只读")
+    ctrl_type = getattr(node, "CurrentControlType", None)
+    aria = (getattr(node, "CurrentAriaRole", "") or "").lower()
+    klass = getattr(node, "CurrentClassName", "") or ""
+    if _non_editable_control(lib, ctrl_type, aria):
+        raise ValueError("焦点是非编辑控件，未输入")
+    native_edit = ctrl_type in (
+        getattr(lib, "UIA_EditControlTypeId", None),
+        getattr(lib, "UIA_ComboBoxControlTypeId", None),
+    )
+    writable_value = bool(pattern and not getattr(pattern, "CurrentIsReadOnly", True))
+    text_edit = bool(
+        hasattr(lib, "UIA_TextEditPatternId") and accessibility._pattern(node, lib, "TextEdit")
+    )
+    semantic_edit = (
+        aria in ("textbox", "searchbox", "combobox", "spinbutton")
+        or bool(accessibility._INPUT_CLASS.match(klass))
+        or writable_value
+        or text_edit
+    )
+    # A click on an editor shell can mount a fresh inner text box. It has to
+    # cover the exact click and have its own editable semantics. Never use
+    # this exception for the subsequent read-back or submit.
+    if _clicked_point(clicked_focus):
+        if not accessibility._contains(node.CurrentBoundingRectangle, *clicked_focus):
+            raise ValueError("输入焦点已离开点击位置")
+        if rerouted and not (native_edit or semantic_edit):
+            raise ValueError("未找到与原落点相符的输入框")
+    custom_focused = bool(clicked_focus)
+    editable = native_edit or semantic_edit or custom_focused
+    if not editable:
+        info = accessibility._ThreadInfo()
+        info.size = ctypes.sizeof(info)
+        if (
+            not ctypes.windll.user32.GetGUIThreadInfo(0, ctypes.byref(info))
+            or not info.caret
+            or gui.GetAncestor(info.caret, C.GA_ROOT) != win["hwnd"]
+            or win32process.GetWindowThreadProcessId(info.caret)[1] != win["pid"]
+        ):
+            raise ValueError("当前窗口没有已核实的编辑焦点，请先点击输入框")
+    matched = bool(
+        verify is not None
+        and pattern
+        and (pattern.CurrentValue or "").replace("\r\n", "\n").replace("\r", "\n") == verify
+    )
+    if submitting and pattern and not matched:
+        raise ValueError("输入内容与提交目标不符")
+    return rid, matched
+
+
+def _safe_key_focus(api, lib, win):
+    """Ensure keyboard shortcuts never land in a password or sensitive field."""
+    node = api.GetFocusedElement()
+    if not node:
+        raise _NoAutomation
+    if (
+        node.CurrentIsPassword
+        or not node.CurrentIsEnabled
+        or node.CurrentIsOffscreen
+        or accessibility._SENSITIVE.search(node.CurrentClassName or "")
+    ):
+        raise ValueError("受保护的输入区域")
+    if not _within_window(api, node, win):
+        raise ValueError("快捷键焦点不属于已核实窗口")
+    rid = tuple(node.GetRuntimeId() or ())
+    if not rid:
+        raise _NoAutomation
+    return rid
+
+
+def _field(win, expected=None, verify=None, *, clicked_focus=False, submitting=False):
+    try:
+        if accessibility._native_password():
+            raise ValueError("受保护的输入区域")
+        native = bool(expected and expected[0] == "native")
+        if not native:
+            try:
+                return accessibility._query(_editor, win, expected, verify, clicked_focus, submitting)
+            except (_NoAutomation, accessibility.comtypes.COMError, OSError, AttributeError):
+                if expected:
+                    raise ValueError("原输入框暂时无法核验") from None
+        token = _native_focus(win, clicked=clicked_focus, editing=True)
+        if native and token != expected:
+            raise ValueError("原生输入焦点已变化")
+        return token, False
+    except Exception as exc:
+        raise ValueError("未确认普通可编辑输入框，未向其他区域发送按键") from exc
+
+
+def _check_key_focus(win):
+    if accessibility._native_password():
+        raise ValueError("受保护的输入区域")
+    try:
+        return accessibility._query(_safe_key_focus, win)
+    except (_NoAutomation, accessibility.comtypes.COMError, OSError, AttributeError):
+        return _native_focus(win)
+
+
+def _literal_value(api, lib, win, rid, text, replace, check):
+    """Use a focused writable ValuePattern. No Enter, Tab, clipboard or submission."""
+    node = api.GetFocusedElement()
+    if (
+        not node
+        or tuple(node.GetRuntimeId() or ()) != rid
+        or node.CurrentIsPassword
+        or not node.CurrentIsEnabled
+        or node.CurrentIsOffscreen
+        or accessibility._SENSITIVE.search(node.CurrentClassName or "")
+        or not _within_window(api, node, win)
+    ):
+        raise ValueError("输入焦点发生改变，未写入多行文字")
+    pattern = accessibility._pattern(node, lib, "Value")
+    if not pattern:
+        return None
+    if pattern.CurrentIsReadOnly:
+        raise ValueError("目标已变为只读，未输入")
+    if not replace and pattern.CurrentValue:
+        # A value setter cannot append safely without re-sending the existing content.
+        return None
+    check()
+    if _safe_key_focus(api, lib, win) != rid:
+        raise ValueError("输入焦点发生改变，未写入多行文字")
+    check()
+    if pattern.CurrentIsReadOnly or (not replace and pattern.CurrentValue):
+        raise ValueError("编辑状态已变化，未覆盖已有内容")
+    try:
+        pattern.SetValue(text)
+        check()
+        if _safe_key_focus(api, lib, win) != rid:
+            raise InterruptedError("写入后焦点改变，未继续操作")
+        return (pattern.CurrentValue or "").replace("\r\n", "\n").replace("\r", "\n") == text
+    except Exception as exc:
+        raise InterruptedError("已尝试输入，目标未返回明确结果，未重发文字") from exc
+
+
+def _literal_text(win, rid, text, replace, check):
+    """Prefer UIA for whole values. Native multiline edits can insert at the caret."""
+    if rid[0] != "native":
+        result = accessibility._query(_literal_value, win, rid, text, replace, check)
+        if result is not None:
+            if not result:
+                raise InterruptedError("目标未准确回读多行内容，已停止，未重复输入")
+            return True
+    token = _native_focus(win, editing=True)
+    if rid[0] == "native" and token != rid:
+        raise ValueError("输入焦点已变化，未输入")
+    _, hwnd, _, _, cls = token
+    if (
+        not re.fullmatch(r"edit|richedit\w*", cls, re.I)
+        or not gui.GetWindowLong(hwnd, C.GWL_STYLE) & C.ES_MULTILINE
+    ):
+        raise ValueError("当前控件没有安全的多行写入接口，未使用回车或 Tab 替代")
+    from .background import _send_to, _unicode
+
+    if not _unicode(hwnd):
+        raise ValueError("当前编辑器不支持 Unicode 多行文本")
+    data = text.replace("\n", "\r\n")
+    limit = _send_to(hwnd, C.EM_GETLIMITTEXT)
+    if limit and len(data.encode("utf-16-le")) // 2 > limit:
+        raise ValueError("多行输入超过控件容量，未写入")
+    buf = ctypes.create_unicode_buffer(data)
+    check()
+    if _native_focus(win, editing=True) != token or (
+        rid[0] != "native" and _check_key_focus(win) != rid
+    ):
+        raise ValueError("原输入框已变化")
+    if replace:
+        _send_to(hwnd, C.EM_SETSEL, 0, -1)
+        check()
+        if _native_focus(win, editing=True) != token or (
+            rid[0] != "native" and _check_key_focus(win) != rid
+        ):
+            raise InterruptedError("选区变化后未继续输入")
+    check()
+    _send_to(hwnd, C.EM_REPLACESEL, 1, ctypes.addressof(buf))
+    return False
+
+
+@_physical()
+def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
+    r = turn.runtime
+    device = NativeDesktop()
+
+    def stale():
+        return (
+            abort.is_set()
+            or not r.armed
+            or r.fence.is_set()
+            or turn.generation != r.generation
+            or turn.speech_revision != revision
+            or r.io.target != win["hwnd"]
+            or not displays.usable(turn.display_revision)
+            or r.io.foreground() != win["hwnd"]
+            or r.io.window_info(win["hwnd"]) != win
+            or not r.screen.permitted(win["hwnd"])
+        )
+
+    device.cancelled = stale
+    if stale():
+        raise ValueError("输入焦点已经改变，未发送按键")
+
+    def check():
+        if stale() or r.worker_stopped(turn, abort) or stale():
+            raise InterruptedError
+
+    if "keys" in args:
+        return keyboard_events.dispatch_chords(turn, win, args, device, check, _check_key_focus, _field)
+    text = keyboard_events.validate_text(args["text"])
+    multiline = "\n" in text or "\t" in text
+    if multiline and args.get("submit") == "enter":
+        raise ValueError("多行或制表符文本不自动提交")
+    expected = (elem or {}).get("runtime_id") if "id" in args else None
+    click = getattr(turn, "_clicked_focus", None)
+    location = (
+        click[2]
+        if clicked_focus
+        and click
+        and len(click) == 5
+        and click[0] == win["hwnd"]
+        and click[3:] == (win["pid"], turn.rectangle)
+        and getattr(turn, "_clicked_revision", None) == revision
+        else False
+    )
+    rid, _ = _field(win, expected, clicked_focus=location)
+    # Only the very first lookup can follow a newly mounted inner editor.
+    # Retain its exact identity for every subsequent group of characters.
+    proof = location if rid[0] == "native" else bool(location)
+    if stale() or r.worker_stopped(turn, abort):
+        raise InterruptedError
+    _field(win, rid, clicked_focus=proof)
+    check()
+    if multiline:
+        device._guard()
+        result = _literal_text(win, rid, text, args.get("mode") == "replace", check)
+        check()
+        return result
+    started = False
+    if args.get("mode") == "replace":
+        device.press("ctrl+a")
+        started = True
+        time.sleep(0.028)
+    try:
+        for index in range(0, len(text), 32):
+            check()
+            if started:
+                _field(win, rid, clicked_focus=proof)
+                check()
+            started = True
+            device.type_text(text[index : index + 32])
+        time.sleep(0.05)
+        if stale() or r.worker_stopped(turn, abort):
+            raise InterruptedError
+        submit = args.get("submit") == "enter"
+        _, verified = _field(win, rid, text, clicked_focus=proof, submitting=submit)
+        if submit:
+            if stale() or r.worker_stopped(turn, abort):
+                raise InterruptedError
+            device.press("enter")
+        return verified
+    except ValueError as exc:
+        if started:
+            raise InterruptedError("输入焦点或内容已变化，后续按键已停止，未重复输入") from exc
+        raise
+
+
+async def keyboard_action(turn, name, args, elem):
+    r = turn.runtime
+    if not r.system_pointer or not r.armed:
+        raise ValueError("系统键盘不可用")
+    if getattr(turn, "_pasted_clipboard", False):
+        raise ValueError("本轮粘贴已派发，请先核实，未重发按键")
+    clip = None
+    if name == "write_text":
+        text = keyboard_events.validate_text(args["text"])
+        if "id" in args and ("x" in args or "y" in args):
+            raise ValueError("输入框编号和坐标只能选一种定位方式")
+        if ("\n" in text or "\t" in text) and args.get("submit") == "enter":
+            raise ValueError("多行或制表符文本不自动提交")
+        args = {**args, "text": text}
+    else:
+        if name == "clipboard":
+            key = keyboard_events.CLIP_KEYS.get(args.get("action"))
+            if not key:
+                raise ValueError("剪贴板仅支持 copy 或 paste")
+        elif name == "press":
+            key = keyboard_events.normalize_chord(args["keys"])
+        elif name == "key_sequence":
+            key = args["keys"]
+        else:
+            raise ValueError("未知键盘工具")
+        chords = keyboard_events.validate_sequence(key)
+        clip = keyboard_events.authorize(turn, chords)
+        args = {"keys": " ".join(chords)}
+        if clip:
+            args["_clip_stamp"] = keyboard_events.clipboard_sequence()
+    direct_xy = None
+    if not turn.target and "x" in args and "y" in args:
+        direct_xy = await _autobind_from_desktop(turn, args)
+    win = turn.target
+    if not win:
+        raise ValueError("请先选择输入窗口")
+    h = turn.identity(win)
+    revision = turn.speech_revision
+    clicked_focus = False
+    if "id" in args:
+        searchable = bool(
+            elem
+            and re.search(
+                r"搜索|查找|输入|回复|发送给|发消息|search|input|message|chat",
+                elem.get("name", ""),
+                re.I,
+            )
+        )
+        if not elem or (
+            elem.get("role") not in ("edit", "combobox", "textbox", "document") and not searchable
+        ):
+            raise ValueError("请从当前画面选择普通输入框，或直接传输入框坐标 x,y")
+        await perform(turn, "click", (elem["x"], elem["y"]), hint=elem)
+        await asyncio.sleep(0.05)
+        clicked_focus = True
+    elif "x" in args and "y" in args:
+        rect = turn.rectangle
+        if not rect:
+            raise ValueError("先绑定目标窗口并观察最新画面")
+        xy = direct_xy if direct_xy is not None else point(rect, args["x"], args["y"])
+        with _passthrough_own_overlays(r, (xy,)):
+            turn.hit(xy)
+        await turn.confirm("点击输入框并输入文字", xy=xy)
+        await perform(turn, "click", xy)
+        await asyncio.sleep(0.05)
+        clicked_focus = True
+    else:
+        if r.io.foreground() != h:
+            await turn.present_selected(win)
+            turn.dispatch_check()
+            h = turn.identity(turn.target)
+            win = turn.target
+        last_click = getattr(turn, "_clicked_focus", None)
+        if last_click and last_click[0] == h and time.perf_counter() - last_click[1] <= 4.0:
+            clicked_focus = True
+    if r.io.foreground() != h:
+        raise ValueError("没有核实要输入的前台窗口")
+    await r.before_action(turn)
+    turn.dispatch_check()
+    r.io.last_value_verified = False
+    abort = threading.Event()
+    try:
+        verified = await asyncio.get_running_loop().run_in_executor(
+            r.operator, _keys, turn, dict(win), elem, args, revision, abort, clicked_focus
+        )
+    finally:
+        abort.set()
+    turn.check()
+    turn.system_inputs = getattr(turn, "system_inputs", 0) + 1
+    turn.dispatched_at = time.perf_counter()
+    if hasattr(r.screen, "window"):
+        r.screen.window.previous = None
+    r.io.last_value_verified = verified
+    if name == "write_text":
+        turn.last_write = (h, None, args["text"])
+        suffix = "，已按回车，请核对结果" if args.get("submit") == "enter" else ""
+        return ("内容已核实" if verified else "已在原窗口输入，请从界面核对文字") + suffix
+    if clip == "paste":
+        return "已向原编辑区发出粘贴按键，未读取剪贴板内容或提交。"
+    if clip in ("copy", "cut"):
+        if getattr(turn, "_copied_stamp", None):
+            return "剪贴板已更新，未读取或记录其内容。"
+        return "已发出复制或剪切按键，未核实剪贴板变化，未重发。"
+    return "已在前台目标窗口发送按键"

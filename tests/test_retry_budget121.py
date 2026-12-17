@@ -1,0 +1,221 @@
+"""Synthetic UIA, planning and cancellation checks. No applications or service calls."""
+
+import json
+import time
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from galfdesk import diagnostics, planner, session_reasoning, turn_view
+from galfdesk.control import Controller
+from galfdesk.virtual import VirtualTurn
+
+MISS = "无法确认控件归属或状态，请重新定位"
+
+
+def command(name, **args):
+    return {"name": name, "arguments": args}
+
+
+@pytest.fixture
+def turn(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected external access")
+
+    for attr in ("load_ark", "_post", "request_json"):
+        monkeypatch.setattr(planner, attr, forbidden)
+    monkeypatch.setattr(turn_view, "evidence_frame", AsyncMock(return_value=(b"fake", "window")))
+    monkeypatch.setattr(session_reasoning, "outdated", AsyncMock(return_value=False))
+    engine = NS(
+        enhance=True,
+        model_led=True,
+        question=None,
+        error="",
+        memory=None,
+        screen=NS(in_web=True, desktop=None, rect=(0, 0, 900, 600)),
+    )
+    t = NS(
+        runtime=engine,
+        speech_revision=0,
+        target={"hwnd": 4, "pid": 12},
+        snapshot={"active": "viewer", "page_title": "Demo", "controls": []},
+        elements={1: {"runtime_id": [11], "role": "button", "name": "Demo"}},
+        schema=VirtualTurn.schema,
+        model_options={"tools": []},
+        trail=[],
+        result=None,
+        first_action=None,
+        started=time.perf_counter(),
+        check=Mock(),
+        event=Mock(),
+        text="选择第三项",
+        pending_change=None,
+        uncertain=set(),
+        workspace_attempted=False,
+        window_ids_required=False,
+        pipeline=NS(take=Mock(return_value=None), ticket=None, discard=Mock(), job=None),
+        last_failure="",
+        refreshes=0,
+        recover_view=AsyncMock(return_value=True),
+    )
+    t.control = Controller(t)
+    t.observe = AsyncMock(return_value=t.snapshot)
+
+    async def apply(calls):
+        (call,) = calls
+        args = json.loads(call.arguments)
+        name = call.name
+        gate = await t.control.before(call)
+        assert not gate, "planner should have filtered this action"
+        if name == "click_point":
+            t.control.location_miss(name, args)
+            t.snapshot = {**t.snapshot, "controls": [{"role": "button", "name": str(len(t.trail))}]}
+            t.last_failure, t.last_failure_name = MISS, name
+            reply = {"ok": False, "feedback": MISS}
+        elif name == "write_text":
+            reply = {"ok": False, "verified": False, "feedback": "未确认写入"}
+        elif name == "stop":
+            t.result = {"mode": "stop"}
+            reply = {"ok": True, "feedback": "已停止"}
+        else:
+            reply = {"ok": True, "feedback": "控件已变化", "verified": True}
+            t.control.need_result = True
+            t.snapshot = {"active": "another page"}
+        t.trail.append((name, reply["ok"]))
+        if not reply["ok"]:
+            return await t.control.after(call, {}, reply, time.perf_counter())
+        return reply
+
+    t.apply = apply
+    return t
+
+
+def test_document_scope_survives_control_count_order_and_partial_observations(turn):
+    t = turn
+    c = t.control
+    t.elements[1]["expected_document"] = "https://example.invalid/page-a"
+    c.location_miss("click_point", {"x": 10, "y": 20})
+    t.snapshot["controls"] = [{"role": "button", "name": str(i)} for i in range(128)]
+    t.elements = {}
+    c.location_miss("click_point", {"x": 251, "y": 515})
+    t.snapshot["controls"].reverse()
+    assert c.unsupported_here() == {"click_point"}
+    del t.snapshot["page_title"]
+    assert c.unsupported_here() == {"click_point"}
+    t.elements = {4: {"expected_document": "https://example.invalid/page-a"}}
+    assert c.unsupported_here() == {"click_point"}
+    t.elements[4]["expected_document"] = "https://example.invalid/page-b"
+    assert not c.unsupported_here()
+    for _ in range(2):
+        c.location_miss("click_point", {})
+    t.target = {"hwnd": 4, "pid": 99}
+    assert not c.unsupported_here()
+
+
+def test_other_control_failures_do_not_ban_valid_ids(turn):
+    c = turn.control
+    for name in ("click_control", "write_text"):
+        for i in range(5):
+            c.location_miss(name, {"id": i + 1})
+    assert not c.unsupported_here() and c.point_failures() == 0
+    c.failed_method("click_point")
+    c.location_miss("click_point", {})
+    assert c.unsupported_here() == {"click_point"}
+    turn.speech_revision += 1
+    turn.action_revision = 0
+    c.location_miss("click_point", {})
+    assert c.point_failures() == 0
+
+
+@pytest.mark.asyncio
+async def test_two_failed_points_leave_semantic_entry_and_stop_without_extra_model_loop(
+    turn, monkeypatch
+):
+    t = turn
+    model = AsyncMock(
+        side_effect=[
+            command("click_point", x=72, y=80),
+            command("click_point", x=74, y=80),
+            command("stop", summary="未定位到目标"),
+        ]
+    )
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    payload = model.await_args_list[2].args[1]
+    assert "click_point" not in payload["tools"] and "click_control" in payload["tools"]
+    assert "click_point" in payload["no_repeat"]
+    assert any("click_control" in msg for msg in payload["feedback"])
+    assert model.await_count == 3 and t.result["mode"] == "stop"
+    assert [n for n, _ in t.trail] == ["click_point", "click_point", "stop"]
+
+
+@pytest.mark.asyncio
+async def test_coordinate_failure_does_not_poison_same_point_in_new_page(turn, monkeypatch):
+    t = turn
+    model = AsyncMock(
+        side_effect=[
+            command("click_point", x=123, y=82),
+            command("click_point", x=124, y=82),
+            command("click_control", id=1),
+            command("click_point", x=123, y=82),
+            command("click_point", x=124, y=82),
+            command("stop", summary="缺少唯一入口"),
+        ]
+    )
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert [n for n, _ in t.trail].count("click_point") == 4
+    assert t.control.failure_counts["point_limit"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_restricted", [False, True])
+async def test_uncertain_delivery_cannot_enable_a_second_write(turn, monkeypatch, already_restricted):
+    t = turn
+    t.control.restrict = already_restricted
+    plan = [] if already_restricted else [command("write_text", id=1, text="示例", mode="replace")]
+    model = AsyncMock(side_effect=[*plan, command("stop", summary="未确认上一步结果")])
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert set(model.await_args.args[1]["tools"]) == {
+        "stop",
+        "observe",
+        "clarify",
+        "find_element",
+        "inspect_region",
+        "wait_for",
+        "verify",
+    }
+    assert [n for n, _ in t.trail].count("write_text") == len(plan)
+    if already_restricted:
+        t.pipeline.take.assert_not_called()
+    t.control.exception("observe", "只读核验失败")
+    assert t.control.restrict
+
+
+@pytest.mark.asyncio
+async def test_stop_redirect_is_not_reset_by_intermediate_progress(turn, monkeypatch):
+    t = turn
+    model = AsyncMock(
+        side_effect=[
+            command("click_point", x=80, y=90),
+            command("stop", summary="无法定位"),
+            command("click_control", id=1),
+            command("stop", summary="没有更多依据"),
+        ]
+    )
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert model.await_count == 4 and t.result["mode"] == "stop"
+    t.recover_view.assert_awaited_once()
+
+
+def test_diagnostics_serialize_only_approved_counts(turn):
+    token = diagnostics.begin(turn, planner.Planner(turn.text))
+    for _ in range(2):
+        turn.control.location_miss("click_point", {"x": 357, "text": "private-payload"})
+    turn.control.failure_counts["private-name"] = 7
+    row = diagnostics.end(token, turn, "failed")
+    assert row["failure_counts"] == {"location_miss": 2, "point_limit": 1}
+    assert "private" not in json.dumps(row)

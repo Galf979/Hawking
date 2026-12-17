@@ -1,0 +1,25 @@
+mss==10.2.0
+numpy==2.3.5
+opencv-python-headless==4.14.0.94
+PySide6-Essentials==6.10.3
+python-dotenv==1.2.4
+qasync==0.28.0
+sounddevice==0.5.6
+webrtcvad-wheels==2.0.14.post1
+websockets==15.0.1
+pywin32==312; sys_platform=="win32"
+comtypes==1.5.0; sys_platform=="win32"
+vosk==0.3.45; sys_platform=="win32"
+pypinyin==0.55.0
+XlsxWriter==3.2.5
+httpx==0.28.1
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+winrt-runtime==4.2.1
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Globalization==4!10.0.28000.3231
+winrt-Windows.Graphics.Imaging==4!10.0.28000.3231
+winrt-Windows.Media.Ocr==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231
+cryptography==51.0.1

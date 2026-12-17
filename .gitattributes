@@ -1,0 +1,11 @@
+*.onnx binary
+*.mdl binary
+*.fst binary
+*.ie binary
+*.mat binary
+*.dubm binary
+*.stats binary
+*.ico binary
+*.cmd text eol=crlf
+*.py text eol=lf
+*.md text eol=lf

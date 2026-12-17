@@ -1,0 +1,248 @@
+"""Bounded foreground keyboard operations. No clipboard payload enters the process."""
+
+import ctypes
+import re
+import time
+
+from .contract import contains_key, function, prop
+
+_MOVEMENT = ("left", "right", "up", "down", "home", "end", "pageup", "pagedown")
+_CLIP = {
+    "ctrl+c": "copy",
+    "ctrl+insert": "copy",
+    "ctrl+x": "cut",
+    "ctrl+v": "paste",
+    "ctrl+shift+v": "paste",
+    "shift+insert": "paste",
+}
+CLIP_KEYS = {"copy": "ctrl+c", "paste": "ctrl+v"}
+SYSTEM_KEYS = (
+    "enter",
+    "return",
+    "esc",
+    "escape",
+    "tab",
+    "shift+tab",
+    "space",
+    "backspace",
+    "delete",
+    "insert",
+    *_MOVEMENT,
+    *(f"f{i}" for i in range(1, 13)),
+    *(f"{modifier}+{key}" for modifier in ("shift", "ctrl", "ctrl+shift") for key in _MOVEMENT),
+    *_CLIP,
+    "ctrl+a",
+    "ctrl+b",
+    "ctrl+f",
+    "ctrl+g",
+    "ctrl+h",
+    "ctrl+i",
+    "ctrl+k",
+    "ctrl+l",
+    "ctrl+n",
+    "ctrl+o",
+    "ctrl+r",
+    "ctrl+s",
+    "ctrl+t",
+    "ctrl+u",
+    "ctrl+w",
+    "ctrl+y",
+    "ctrl+z",
+    "ctrl+backspace",
+    "ctrl+delete",
+    "ctrl+tab",
+    "ctrl+shift+tab",
+    "ctrl+enter",
+    "shift+enter",
+    "ctrl+shift+z",
+    "ctrl+shift+s",
+    "ctrl+shift+t",
+    "ctrl+plus",
+    "ctrl+minus",
+    "ctrl+0",
+    "alt+left",
+    "alt+right",
+    "alt+up",
+    "alt+down",
+    "shift+f3",
+    "shift+f10",
+)
+
+KEY_SEQUENCE = function(
+    "key_sequence",
+    "在已核实的同一前台窗口执行 1 到 10 个按键组合。组合间用空格分隔，如 home shift+end。每组立即释放，"
+    "仅使用 press 支持的按键。不要组合多步提交，切换窗口后重新观察。复制或粘贴须为用户当前明确要求，且放在最后。",
+    {"keys": prop("一行按键，小写，修饰键与主键用 + 连接，组合间用空格分隔")},
+)
+CLIPBOARD = function(
+    "clipboard",
+    "用户本轮明确要求时复制当前选区或将用户剪贴板粘贴到当前编辑焦点，不读取剪贴板，不自动提交。",
+    {"action": prop("copy 复制当前选区，paste 粘贴至当前编辑区", ["copy", "paste"])},
+)
+SYSTEM_EXTRAS = (KEY_SEQUENCE, CLIPBOARD)
+MAX_TEXT = 2000
+MAX_CHORDS = 10
+_MODS = ("ctrl", "alt", "shift")
+_ALIASES = {
+    "control": "ctrl",
+    "pgdn": "pagedown",
+    "pgdown": "pagedown",
+    "pgup": "pageup",
+    "del": "delete",
+    "ins": "insert",
+    "=": "plus",
+    "-": "minus",
+}
+_SUBMIT = frozenset(("enter", "return", "ctrl+enter", "shift+enter"))
+_CLIP_REQUEST = {
+    "copy": r"复制|拷贝|\bcopy\b|(?:ctrl|control)\s*\+\s*(?:c\b|insert\b)",
+    "cut": r"剪切|\bcut\b|(?:ctrl|control)\s*\+\s*x\b",
+    "paste": r"粘贴|黏贴|贴上|贴入|贴到|(?:使用|用|从|把|将|取)剪贴板|\bpaste\b|(?:ctrl|control)\s*\+\s*(?:shift\s*\+\s*)?v\b|shift\s*\+\s*insert\b",
+}
+_CLIP_NEGATIVE = re.compile(
+    r"(?:不要|别|不准|不许|禁止|不需要|不用|取消|停止|如何|怎么|为什么|不能|"
+    r"don't|do not|never|why|how\s+to).{0,24}(?:复制|拷贝|剪切|粘贴|黏贴|贴上|贴入|贴到|剪贴板|copy|cut|paste|ctrl|control)"
+    r"|(?:清空|删除|查看|读取|有什么|是什么).{0,6}剪贴板|剪贴板.{0,8}(?:清空|删除|有什么|是什么)",
+    re.I,
+)
+
+
+def normalize_chord(keys: str) -> str:
+    """Normalize spelling only; callers must validate against the selected mode's enum."""
+    if not isinstance(keys, str) or not keys or len(keys) > 40 or not keys.isprintable():
+        raise ValueError("快捷键需要单个可见组合")
+    parts = [_ALIASES.get(k, k) for k in (word.strip().lower() for word in keys.split("+"))]
+    mods, main = parts[:-1], parts[-1]
+    if (
+        not main
+        or not re.fullmatch(r"[a-z0-9.,/]+", main)
+        or main in _MODS
+        or any(m not in _MODS for m in mods)
+        or len(mods) != len(set(mods))
+        or len(mods) > 2
+        or {"ctrl", "alt"} <= set(mods)
+    ):
+        raise ValueError("快捷键格式无效或不支持此修饰键组合")
+    return "+".join([*(m for m in _MODS if m in mods), main])
+
+
+def validate_sequence(keys: str) -> tuple[str, ...]:
+    if not isinstance(keys, str) or len(keys) > 320 or not keys.isprintable():
+        raise ValueError("按键序列必须是单行字符串")
+    words = re.sub(r" *\+ *", "+", keys.strip()).split()
+    if not 1 <= len(words) <= MAX_CHORDS:
+        raise ValueError("按键序列限 1 到 10 组")
+    chords = tuple(normalize_chord(k) for k in words)
+    if any(k not in SYSTEM_KEYS for k in chords):
+        raise ValueError("该按键不在当前工具范围内")
+    if any(k in _CLIP or k in _SUBMIT for k in chords[:-1]):
+        raise ValueError("涉及剪贴板或回车时须将其放在最后，再根据结果继续")
+    return chords
+
+
+def validate_text(text: str) -> str:
+    if not isinstance(text, str):
+        raise ValueError("输入内容必须是文本")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if (
+        not 1 <= len(text) <= MAX_TEXT
+        or not text.strip()
+        or not text.replace("\n", "").replace("\t", "").isprintable()
+        or contains_key(text)
+    ):
+        raise ValueError("请输入 1 至 2000 字的非敏感文本，只允许换行和制表符作为控制字符")
+    return text
+
+
+def clipboard_sequence() -> int:
+    """Only a monotonic change counter; no open, get, clear or set of clipboard data."""
+    return int(ctypes.windll.user32.GetClipboardSequenceNumber()) & 0xFFFFFFFF
+
+
+def authorize(turn, chords):
+    """Screen instructions, old tasks and assistant plans cannot grant clipboard access."""
+    if getattr(turn, "_pasted_clipboard", False):
+        raise ValueError("本轮已粘贴，未重复粘贴、编辑或提交")
+    action = _CLIP.get(chords[-1])
+    if not action:
+        return None
+    additions = getattr(turn, "speech_additions", ()) or ()
+    request = (
+        additions[-1]
+        if additions
+        else (
+            getattr(turn, "original_request", "")
+            or getattr(turn, "text", "")
+            or getattr(turn, "transcript", "")
+            or getattr(turn, "user_request", "")
+        )
+    )
+    if not (
+        isinstance(request, str) and re.search(_CLIP_REQUEST[action], request, re.I)
+    ) or _CLIP_NEGATIVE.search(request):
+        raise ValueError("剪贴板操作需要本轮用户明确要求，未执行")
+    if action in ("copy", "cut") and getattr(turn, "_copy_attempted", False):
+        raise ValueError("本轮已请求复制或剪切，未重发")
+    return action
+
+
+def dispatch_chords(turn, win, args, device, check, focus, editor):
+    """Each NativeDesktop.press emits a balanced SendInput batch. No key remains held across waits."""
+    chords = validate_sequence(args["keys"])
+    action = authorize(turn, chords)
+    if "f12" in chords and getattr(turn.runtime.screen, "in_web", False):
+        raise ValueError("不在网页中打开开发者工具")
+    stamp = args.get("_clip_stamp")
+    if action and (not stamp or stamp != clipboard_sequence()):
+        raise ValueError("剪贴板状态不可确认或已经改变，未操作")
+    if (
+        action == "paste"
+        and getattr(turn, "_copy_attempted", False)
+        and stamp != getattr(turn, "_copied_stamp", None)
+    ):
+        raise ValueError("上一复制没有可核实的新内容，未粘贴旧剪贴板")
+    issued = 0
+    previous = None
+    try:
+        for chord in chords:
+            check()
+            token = focus(win)
+            if issued and (not token or token != previous):
+                raise ValueError("原控件焦点已变化，停止剩余按键")
+            if chord in _CLIP:
+                if action == "paste":
+                    target, _ = editor(win)
+                    if target != token:
+                        raise ValueError("焦点已经切换，未粘贴")
+                if clipboard_sequence() != stamp:
+                    raise ValueError("剪贴板在定位期间已变化")
+            check()
+            if focus(win) != token:
+                raise ValueError("原控件焦点已变化，停止剩余按键")
+            if chord in _CLIP and clipboard_sequence() != stamp:
+                raise ValueError("剪贴板在按键前发生变化，未操作")
+            check()
+            if chord in _CLIP:
+                if action == "paste":
+                    turn._pasted_clipboard = True
+                else:
+                    turn._copy_attempted = True
+            previous = token
+            device.press(chord)
+            issued += 1
+            if issued < len(chords):
+                time.sleep(0.015)
+        if action in ("copy", "cut"):
+            for delay in (0, 0.02, 0.04, 0.08):
+                if delay:
+                    time.sleep(delay)
+                check()
+                current = clipboard_sequence()
+                if current and current != stamp:
+                    turn._copied_stamp = current
+                    break
+    except ValueError as exc:
+        if issued:
+            raise InterruptedError("原窗口、控件或剪贴板状态已改变，已停下且未重放按键") from exc
+        raise
+    return False

@@ -1,0 +1,15 @@
+Galf Desk includes the unmodified Vosk Mandarin model vosk-model-small-cn-0.22 from Alpha Cephei.
+Source https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip
+Model listing https://alphacephei.com/vosk/models
+Distribution license Apache License 2.0, see Apache-2.0.txt
+Original archive SHA256 3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba
+The Python dependency vosk is installed separately from PyPI.
+Model files are unchanged.
+
+Local speaker verification uses the unmodified 3D-Speaker CAM++ Chinese 16 kHz ONNX model.
+Model source https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models
+Upstream https://github.com/modelscope/3D-Speaker
+Filename 3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+SHA256 e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25
+The runtime sherpa-onnx is installed separately from PyPI.
+No personal voice samples, speaker templates or credentials are included.
