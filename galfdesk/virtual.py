@@ -669,6 +669,57 @@ class VirtualTurn(DesktopTurn):
     async def protect_entry(self, hwnd):
         await self.runtime.inject(self, self.runtime.io.protect_entry, hwnd, focus=hwnd)
 
+    def owned_popups(self, hwnd):
+        """Visible menus and dropdowns the target itself opened, topmost first.
+
+        Owned by the target (or a classic menu of its process) while the target stays
+        enabled; a modal dialog disables its owner and is followed as the target instead.
+        """
+        try:
+            if not hwnd or not gui.IsWindow(hwnd) or not gui.IsWindowEnabled(hwnd):
+                return []
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            found = []
+
+            def visit(h, _):
+                if h != hwnd and gui.IsWindowVisible(h):
+                    menu = gui.GetClassName(h) == "#32768"
+                    if (menu or gui.GetWindow(h, 4) == hwnd) and win32process.GetWindowThreadProcessId(h)[1] == pid:  # GW_OWNER
+                        left, top, right, bottom = gui.GetWindowRect(h)
+                        if right - left >= 24 and bottom - top >= 16:
+                            found.append((h, (left, top, right - left, bottom - top)))
+                return True
+
+            gui.EnumWindows(visit, None)
+            return found[:3]
+        except pywintypes.error:
+            return []
+
+    async def click_popup_item(self, elem):
+        """Choose an item of the target's open menu or dropdown through UI Automation.
+
+        The popup is a separate window, so a physical click there fails the pointer's
+        ownership checks. The item is bound by role, runtime identity and exact name.
+        """
+        r = self.runtime
+        popup = elem.get("popup")
+        owner = (self.target or {}).get("hwnd")
+        if not owner or popup not in [h for h, _ in self.owned_popups(owner)]:
+            raise accessibility.UnresolvedTarget("弹出菜单已经关闭，未操作")
+        if not elem.get("runtime_id") or elem.get("role") not in (
+            "button", "menuitem", "listitem", "treeitem", "checkbox", "radiobutton", "tabitem",
+            "hyperlink", "splitbutton",
+        ):
+            raise ValueError("弹出菜单里的目标不是可核实的标准控件")
+        await self.confirm("选择 " + elem["name"][:30], xy=(elem["x"], elem["y"]))
+        clip = bool(screen_input._CLIP_BUTTON.match(elem.get("name") or ""))
+        before = screen_input.keyboard_events.clipboard_sequence() if clip else None
+        await r.ui_query(accessibility.invoke_item, popup, elem)
+        self.dispatched_at = time.perf_counter()
+        if clip and await screen_input._own_clipboard(self, before):
+            return f"已在弹出菜单中选择“{elem['name'][:30]}”，剪贴板已更新，未读取或记录其内容。"
+        return f"已在弹出菜单中选择“{elem['name'][:30]}”，请从画面核对结果。"
+
     def _follow_dialog(self):
         """A modal dialog (Save As, Go To, a confirmation) disables its owner window. Bind the
         dialog so the next step can see and answer it, then return to the owner once it closes.
@@ -802,7 +853,19 @@ class VirtualTurn(DesktopTurn):
                     except (ValueError, ProtocolFailure, TimeoutError):
                         pass
         self.check()
-        for item in items:
+        popup_items = []
+        if self.target and self.rectangle and not receipt_only:
+            # A menu or dropdown the target opened is its own top-level window: list its
+            # items first (they are on top), or the model clicks blindly at the menu.
+            for popup, box in self.owned_popups(self.target["hwnd"]):
+                try:
+                    found = await asyncio.wait_for(r.ui_query(accessibility.controls, popup, box, 24), 1.2)
+                except (TimeoutError, OSError, RuntimeError, ProtocolFailure):
+                    found = []
+                for item in found:
+                    item["popup"] = popup
+                popup_items.extend(found)
+        for item in [*popup_items, *items]:
             if item.get("label") and contains_key(item["label"]):
                 item.pop("label")
             if not contains_key(item["name"]):
@@ -818,6 +881,7 @@ class VirtualTurn(DesktopTurn):
                     **({"label": e["label"][:48]} if e.get("label") else {}),
                     "parent": e.get("parent", ""),
                     **({"region": "网页正文"} if e.get("in_document") else {}),
+                    **({"region": "弹出菜单"} if e.get("popup") else {}),
                     **({k: e[k] for k in ("selected", "checked", "focused", "offscreen", "nearby", "public_target") if k in e}),
                     "xy": normal(vis.rect, e["x"], e["y"]),
                 }
@@ -1535,6 +1599,14 @@ class VirtualTurn(DesktopTurn):
     async def dispatch_control(self, name, a):
         r = self.runtime
         elem = self.elements.get(a.get("id"))
+        if (
+            name == "click_control"
+            and elem
+            and elem.get("popup")
+            and a.get("button", "left") == "left"
+            and not a.get("modifiers")
+        ):
+            return await self.click_popup_item(elem)
         if (
             name == "click_control"
             and elem

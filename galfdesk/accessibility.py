@@ -276,7 +276,9 @@ def _walk(root, kinds, *, point=None, masked=None, offscreen=None):
         node, parents = stack.pop()
         bounds = node.CachedBoundingRectangle
         hit = point is not None and _contains(bounds, *point)
-        if node.CachedIsOffscreen:
+        # A XAML Popup host (menus, flyouts, dropdown lists) reports itself offscreen while its
+        # content is shown; its children carry their own state.
+        if node.CachedIsOffscreen and not (parents and node.CachedClassName == "Popup"):
             if not parents and (masked is not None or point is not None):
                 raise _Rejected(_RECHECK)
             if (
@@ -764,6 +766,44 @@ def _focused_field(api, lib, hwnd):
         "parent": names.get(parent.CurrentControlType, "").lower() if parent else "",
         "runtime_id": list(node.GetRuntimeId() or ()),  # identity only; never shown to the model
     }
+
+
+def invoke_item(hwnd: int, hint: dict) -> str:
+    """Invoke one item of a menu or dropdown window, bound by identity, role and exact name.
+
+    The item is found by walking down from that window itself: a XAML popup's items report a
+    parent chain that skips their host window, so the usual upward check cannot prove it.
+    """
+    if not hint or not hint.get("runtime_id") or not hint.get("role"):
+        raise ValueError("目标不是可核实的标准控件")
+    return _query(_invoke_item, hwnd, tuple(hint["runtime_id"]), hint["role"], hint.get("name", ""))
+
+
+def _invoke_item(api, lib, hwnd, identity, role, name):
+    root, kinds = _snapshot(api, lib, hwnd)
+    found = [
+        path[-1][0]
+        for path in _walk(root, kinds)
+        if path[-1][1].lower() == role and _runtime_id(path[-1][0], lib) == identity
+    ]
+    if len(found) != 1:
+        raise UnresolvedTarget("原控件已移动或消失，未操作")
+    node = found[0]
+    if not node.CurrentIsEnabled or node.CurrentIsOffscreen or node.CurrentIsPassword:
+        raise _Rejected("目标控件不可用")
+    if _label(node) != name:
+        raise UnresolvedTarget("原控件已移动或消失，未操作")
+    for kind, action in (
+        ("Invoke", "Invoke"),
+        ("Toggle", "Toggle"),
+        ("SelectionItem", "Select"),
+        ("ExpandCollapse", "Expand"),
+    ):
+        pattern = _pattern(node, lib, kind)
+        if pattern is not None:
+            _deliver(getattr(pattern, action))
+            return kind
+    raise _Rejected("指定控件不支持所需操作")
 
 
 def toggle_control(hwnd: int, hint: dict) -> bool:

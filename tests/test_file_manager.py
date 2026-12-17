@@ -171,3 +171,62 @@ def test_a_block_that_loses_the_grid_midway_reports_what_landed(monkeypatch):
     with pytest.raises(si.PartialInput, match="前 1 行"):
         si._grid_text({"hwnd": 1}, "甲\t1\n乙\t2\n", device, lambda: None)
     assert keys == ["甲", "tab", "1", "enter"]
+
+
+def test_owned_popups_are_menus_the_target_opened(monkeypatch):
+    import galfdesk.virtual as v
+
+    windows = {
+        10: dict(owner=0, pid=5, cls="CabinetWClass", rect=(0, 0, 800, 600)),  # the target
+        11: dict(owner=10, pid=5, cls="Microsoft.UI.Content.PopupWindowSiteBridge", rect=(60, 60, 260, 400)),
+        12: dict(owner=99, pid=5, cls="Microsoft.UI.Content.PopupWindowSiteBridge", rect=(0, 0, 200, 200)),
+        13: dict(owner=10, pid=6, cls="Popup", rect=(0, 0, 200, 200)),  # another process
+        14: dict(owner=0, pid=5, cls="#32768", rect=(300, 300, 420, 500)),  # a classic menu
+        15: dict(owner=10, pid=5, cls="tooltips_class32", rect=(0, 0, 10, 8)),  # too small
+    }
+    gui = NS(
+        IsWindow=lambda h: h in windows,
+        IsWindowEnabled=lambda h: True,
+        IsWindowVisible=lambda h: True,
+        GetWindow=lambda h, kind: windows[h]["owner"],
+        GetClassName=lambda h: windows[h]["cls"],
+        GetWindowRect=lambda h: windows[h]["rect"],
+        EnumWindows=lambda cb, extra: [cb(h, extra) for h in windows],
+    )
+    monkeypatch.setattr(v, "gui", gui)
+    monkeypatch.setattr(v.win32process, "GetWindowThreadProcessId", lambda h: (1, windows[h]["pid"]))
+    found = VirtualTurn.owned_popups(NS(), 10)
+    assert [h for h, _ in found] == [11, 14]
+    assert found[0][1] == (60, 60, 200, 340)
+
+
+def test_a_popup_item_is_invoked_only_by_its_identity(monkeypatch):
+    invoked = []
+    item = NS(CurrentIsEnabled=True, CurrentIsOffscreen=False, CurrentIsPassword=False)
+    monkeypatch.setattr(accessibility, "_snapshot", lambda api, lib, hwnd: ("root", {}))
+    monkeypatch.setattr(accessibility, "_walk", lambda root, kinds: [(("root", "Window"), (item, "MenuItem"))])
+    monkeypatch.setattr(accessibility, "_runtime_id", lambda node, lib: (42, 7))
+    monkeypatch.setattr(accessibility, "_label", lambda node: "文件夹")
+    monkeypatch.setattr(
+        accessibility, "_pattern", lambda node, lib, kind: NS(Invoke=lambda: invoked.append(kind)) if kind == "Invoke" else None
+    )
+    monkeypatch.setattr(accessibility, "_deliver", lambda fn: fn())
+    assert accessibility._invoke_item(None, None, 1, (42, 7), "menuitem", "文件夹") == "Invoke"
+    assert invoked == ["Invoke"]
+    with pytest.raises(accessibility.UnresolvedTarget):
+        accessibility._invoke_item(None, None, 1, (42, 7), "menuitem", "删除")
+    with pytest.raises(accessibility.UnresolvedTarget):
+        accessibility._invoke_item(None, None, 1, (42, 8), "menuitem", "文件夹")
+
+
+@pytest.mark.asyncio
+async def test_a_closed_popup_is_not_clicked(monkeypatch):
+    r, t = make_turn()
+    t.target = dict(hwnd=15, pid=22)
+    monkeypatch.setattr(VirtualTurn, "owned_popups", lambda self, h: [])
+    elem = dict(role="menuitem", name="文件夹", x=10, y=10, runtime_id=[1, 2], popup=77)
+    try:
+        with pytest.raises(accessibility.UnresolvedTarget):
+            await t.click_popup_item(elem)
+    finally:
+        await r.shutdown()
