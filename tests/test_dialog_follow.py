@@ -52,3 +52,11 @@ def test_argument_alias_for_a_single_missing_field():
     assert fixed["arguments"] == {"window": 2}
     kept = planner._alias_arguments({"name": "focus_window", "arguments": {"window_id": "2"}}, schema)
     assert kept["arguments"] == {"window_id": "2"}
+
+
+def test_follows_even_after_the_binding_was_released(desk):
+    turn, state, bound = desk
+    turn.runtime.io.target = 0
+    turn._bound_hwnd = 10
+    virtual.VirtualTurn._follow_dialog(turn)
+    assert bound == [20] and turn.dialog_owner == 10

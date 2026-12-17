@@ -674,7 +674,9 @@ class VirtualTurn(DesktopTurn):
         dialog so the next step can see and answer it, then return to the owner once it closes.
         Only an enabled popup owned by the target, in the same process, qualifies."""
         r = self.runtime
-        h = r.io.target
+        # A refused focus_window may have released the binding; the dialog's owner is the
+        # window this turn last observed.
+        h = r.io.target or getattr(self, "_bound_hwnd", 0)
         try:
             if h and gui.IsWindow(h) and not gui.IsWindowEnabled(h):
                 popup = gui.GetWindow(h, 6)  # GW_ENABLEDPOPUP
@@ -737,6 +739,8 @@ class VirtualTurn(DesktopTurn):
         active = "尚未绑定，先选择目标或直接搜索"
         if r.io.target and not self.fast_view:
             self.target = self.allowed(r.io.target)
+            if self.target:
+                self._bound_hwnd = self.target["hwnd"]
             if not self.target:
                 self.release_target()
             elif window_ops.is_minimized(self.target):
