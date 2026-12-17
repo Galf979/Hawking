@@ -24,25 +24,31 @@ def desk(monkeypatch):
         bound.append(h)
 
     io.bind = bind
-    turn = NS(runtime=NS(io=io), allowed=lambda h: {"hwnd": h}, events=[])
+
+    async def focus(turn, win):
+        bind(win["hwnd"])
+
+    turn = NS(runtime=NS(io=io, focus=focus), allowed=lambda h: {"hwnd": h}, events=[])
     turn.event = lambda kind, text: turn.events.append(text)
     return turn, state, bound
 
 
-def test_binds_the_modal_dialog_and_returns_after_it_closes(desk):
+@pytest.mark.asyncio
+async def test_binds_the_modal_dialog_and_returns_after_it_closes(desk):
     turn, state, bound = desk
-    virtual.VirtualTurn._follow_dialog(turn)
+    await virtual.VirtualTurn._follow_dialog(turn)
     assert bound == [20] and turn.dialog_owner == 10
     del state["visible"][20]  # the dialog closed
     state["enabled"][10] = True
-    virtual.VirtualTurn._follow_dialog(turn)
+    await virtual.VirtualTurn._follow_dialog(turn)
     assert bound == [20, 10] and turn.dialog_owner is None
 
 
-def test_a_popup_from_another_process_is_ignored(desk):
+@pytest.mark.asyncio
+async def test_a_popup_from_another_process_is_ignored(desk):
     turn, state, bound = desk
     state["pid"][20] = 99
-    virtual.VirtualTurn._follow_dialog(turn)
+    await virtual.VirtualTurn._follow_dialog(turn)
     assert bound == []
 
 
@@ -54,11 +60,12 @@ def test_argument_alias_for_a_single_missing_field():
     assert kept["arguments"] == {"window_id": "2"}
 
 
-def test_follows_even_after_the_binding_was_released(desk):
+@pytest.mark.asyncio
+async def test_follows_even_after_the_binding_was_released(desk):
     turn, state, bound = desk
     turn.runtime.io.target = 0
     turn._bound_hwnd = 10
-    virtual.VirtualTurn._follow_dialog(turn)
+    await virtual.VirtualTurn._follow_dialog(turn)
     assert bound == [20] and turn.dialog_owner == 10
 
 

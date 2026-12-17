@@ -746,7 +746,7 @@ class VirtualTurn(DesktopTurn):
             return f"已在弹出菜单中选择“{elem['name'][:30]}”，剪贴板已更新，未读取或记录其内容。"
         return f"已在弹出菜单中选择“{elem['name'][:30]}”，请从画面核对结果。"
 
-    def _follow_dialog(self):
+    async def _follow_dialog(self):
         """A modal dialog (Save As, Go To, a confirmation) disables its owner window. Bind the
         dialog so the next step can see and answer it, then return to the owner once it closes.
         Only an enabled popup owned by the target, in the same process, qualifies."""
@@ -763,19 +763,25 @@ class VirtualTurn(DesktopTurn):
                     and gui.IsWindowVisible(popup)
                     and win32process.GetWindowThreadProcessId(popup)[1]
                     == win32process.GetWindowThreadProcessId(h)[1]
-                    and self.allowed(popup)
                 ):
-                    r.io.bind(popup)
+                    win = self.allowed(popup)
+                    if not win:
+                        self.event("progress", "弹出的对话框不在可操作范围内，未切换")
+                        return
+                    # Input and binding happen only inside an injection; a direct bind is
+                    # always refused once the previous action has finished.
+                    await r.focus(self, win)
                     self.dialog_owner = h
                     self.event("target", "已切换到弹出的对话框 " + gui.GetWindowText(popup)[:40])
                 return
             owner = getattr(self, "dialog_owner", None)
             if owner and (not h or not gui.IsWindow(h) or not gui.IsWindowVisible(h)):
-                if gui.IsWindow(owner) and gui.IsWindowEnabled(owner) and self.allowed(owner):
-                    r.io.bind(owner)
+                if gui.IsWindow(owner) and gui.IsWindowEnabled(owner) and (win := self.allowed(owner)):
+                    await r.focus(self, win)
                     self.event("target", "对话框已关闭，回到 " + gui.GetWindowText(owner)[:40])
                 self.dialog_owner = None
-        except (pywintypes.error, ValueError, OSError):
+        except (pywintypes.error, ValueError, OSError, ProtocolFailure) as exc:
+            self.event("progress", "未能切换到弹出的对话框：" + str(exc)[:60])
             return
 
     async def observe(self):
@@ -796,7 +802,7 @@ class VirtualTurn(DesktopTurn):
         self.display_revision = displays.revision()
         r = self.runtime
         vis = r.screen
-        self._follow_dialog()
+        await self._follow_dialog()
         handles = list(vis.allowed) if vis.allowed is not None else [w["hwnd"] for w in r.io.windows()]
         present = []
         for h in handles:
