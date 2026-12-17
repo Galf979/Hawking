@@ -171,3 +171,16 @@ async def test_the_realtime_path_pauses_once_before_submitting_with_unticked_box
         assert t.operate.await_count == 1
     finally:
         await r.shutdown()
+
+
+def test_ticking_the_consent_box_is_not_held_by_the_submit_review():
+    turn = NS(
+        target={"title": "报名"},
+        elements={
+            5: {"role": "button", "name": "提交报名", "in_document": True},
+            10: {"role": "checkbox", "name": "我已阅读并同意活动须知", "checked": False, "in_document": True},
+        },
+        runtime=NS(screen=NS(rect=None)),
+    )
+    assert planner.unticked_boxes(turn, "click_control", {"id": 10}) == []
+    assert planner.unticked_boxes(turn, "click_control", {"id": 5}) == ["我已阅读并同意活动须知"]

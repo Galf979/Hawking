@@ -452,6 +452,9 @@ def unticked_boxes(turn, name, args):
     """Labels of a web page's unticked checkboxes, when this step submits or sends."""
     if name not in ("click_control", "click_point") or not _one_shot_step(turn, name, args):
         return []
+    target = _click_target(turn, name, args) or {}
+    if target.get("role") in ("checkbox", "radiobutton", "edit", "combobox", "document"):
+        return []  # ticking "我已阅读并同意…" is how the pause gets answered, not a submit
     return [
         str(e.get("label") or e.get("name") or "")[:24]
         for e in turn.elements.values()
