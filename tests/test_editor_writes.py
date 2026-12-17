@@ -567,10 +567,11 @@ async def test_a_form_with_unticked_boxes_is_reviewed_once_before_submit(session
 
     replies = [
         {**step("click_control", id=4), "objective": "报名", "criteria": ["已提交"]},
+        step("click_control", id=4),  # still no confirmation: refused again
         {**step("click_control", id=4), "again": True},
         step("finish", summary="已提交"),
     ]
     response.side_effect = ask
     await planner.Planner("帮我报名，不用勾选须知").continue_task(turn)
     assert [n for n, _ in turn.sent].count("click_control") == 1
-    assert any("未勾选" in f for f in seen[1])
+    assert any("未勾选" in f for f in seen[1]) and any("未勾选" in f for f in seen[2])

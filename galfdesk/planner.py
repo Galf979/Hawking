@@ -432,9 +432,9 @@ _DIALOG_ANSWER = re.compile(r"^(?:是|否|全是|全否|yes|no|yes to all|no to 
 
 
 def _submit_review(turn, name, args, cmd):
-    """A pause before submitting a web form, like a review before sending: once per view,
-    name the boxes still unticked on the page. Ticking what the task asked for, or confirming
-    with again=true, lets the submit through."""
+    """A pause before submitting a web form, like a review before sending: name the boxes
+    still unticked on the page. Ticking what the task asked for, or confirming with
+    again=true, lets the submit through."""
     if name not in ("click_control", "click_point") or cmd.get("again") is True:
         return None
     if not _one_shot_step(turn, name, args):
@@ -444,13 +444,13 @@ def _submit_review(turn, name, args, cmd):
         for e in turn.elements.values()
         if e.get("role") == "checkbox" and e.get("checked") is False and e.get("in_document")
     ]
-    view = _view_key(turn)
-    if not unticked or getattr(turn, "_submit_reviewed", None) == view:
+    if not unticked:
         return None
-    turn._submit_reviewed = view
+    # Every submit while boxes stay unticked needs an explicit confirmation: the model once
+    # answered the pause with an unrelated edit and then submitted, claiming the box ticked.
     return (
-        "提交前核对：页面上还有未勾选的复选框：" + "、".join(unticked[:6]) + "。"
-        "任务要求勾选的先勾选再提交；确认都不需要勾选时，带 again=true 再次提交。"
+        "未提交。页面上还有未勾选的复选框：" + "、".join(unticked[:6]) + "。"
+        "任务要求勾选的，先用 click_control 勾选它们，再提交；确认都不需要勾选时，提交决策里加 again=true。"
     )
 
 
