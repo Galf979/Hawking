@@ -441,3 +441,34 @@ def test_status_only_reply_becomes_an_observation():
     cmd = planner._status_only({"remaining": "点保存", "notes": ["输入框为 6"]}, toolset)
     assert cmd["name"] == "observe" and cmd["arguments"] == {}
     assert planner._status_only({"remaining": "x"}, {"write_text": []}).get("name") is None
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_step_is_looked_at_once_then_work_goes_on(session):
+    turn, response = session
+    turn.runtime.model_led = True
+    from galfdesk.desktop import SPEC
+
+    names = ("click_control", "write_text", "finish", "observe")
+    turn.schema = {name: SPEC[name] for name in names}
+    turn.model_options = {"tools": [{"name": n, "description": n} for n in names]}
+    outcomes = iter([{"ok": False, "feedback": "已派发点击，结果未确认"}])
+
+    async def execute(batch):
+        (command,) = batch
+        args = json.loads(command.arguments)
+        turn.sent.append((command.name, args))
+        if command.name == "finish":
+            turn.result = {"mode": "finish"}
+        turn.trail.append((command.name, True))
+        return next(outcomes, {"ok": True, "feedback": "已输入"})
+
+    turn.apply = AsyncMock(side_effect=execute)
+    response.side_effect = [
+        {**step("click_control", id=2), "objective": "写一段话", "criteria": ["文档里有这段话"]},
+        step("write_text", id=1, text="继续写"),
+        step("finish", summary="已写好"),
+    ]
+    await planner.Planner("写一段话").continue_task(turn)
+    assert [name for name, _ in turn.sent] == ["click_control", "write_text", "finish"]
+    assert turn.observe.await_count >= 1  # looked before acting again

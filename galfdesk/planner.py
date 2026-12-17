@@ -164,6 +164,14 @@ _BLOCKED = re.compile(
 _AMBIGUOUS = re.compile(
     r"已派发|已发送|已提交|已发出|可能已|未获确认|未确认|无法核实|尚未核实|不确定是否|超时"
 )
+# A failure that states nothing reached the app is not an uncertain dispatch.
+_NOT_SENT = re.compile(r"未向其他区域发送|未发送按键|未发送任何|未输入|未写入|未点击|未派发")
+
+
+def _ambiguous(reason):
+    return bool(_AMBIGUOUS.search(reason) and not _NOT_SENT.search(reason))
+
+
 _MISSED = re.compile(
     r"未找到|找不到|没找到|没有找到|原控件已移动|未能复查控件|不可见|未定位|定位失败|不支持无焦点后台操作|"
     r"未操作|未点击|未双击|未拖动|未发送滚轮操作|没有唯一匹配|没有提供这里的按钮"
@@ -195,7 +203,7 @@ def _view_key(turn):
 def _safe_miss(reason):
     return bool(
         not _BLOCKED.search(reason)
-        and not _AMBIGUOUS.search(reason)
+        and not _ambiguous(reason)
         and (reason in LOCATION_MISS or _MISSED.search(reason))
     )
 
@@ -279,11 +287,21 @@ def _page(turn):
     return _window(turn), snapshot.get("active"), snapshot.get("page_title"), snapshot.get("url")
 
 
+# Keys that open, close or switch a page/folder/tab: what was planned after them assumed the old view.
+_NAVIGATION_KEYS = frozenset(
+    ("alt+up", "alt+left", "alt+right", "backspace", "f5", "ctrl+r", "ctrl+t", "ctrl+n", "ctrl+w",
+     "ctrl+tab", "ctrl+shift+tab", "ctrl+l")
+)
+
+
 def _final_step(cmd):
-    """Submitting, sending, saving or deleting ends a batch; its result must be seen first."""
+    """Submitting, sending, saving, deleting or navigating ends a batch; its result must be seen first."""
     args = cmd.get("arguments") or {}
     if cmd.get("name") in ("press", "key_sequence"):
-        return bool(_ONE_SHOT_KEYS.intersection(str(args.get("keys", "")).lower().split()))
+        keys = str(args.get("keys", "")).lower().split()
+        return bool(_ONE_SHOT_KEYS.intersection(keys) or _NAVIGATION_KEYS.intersection(keys))
+    if cmd.get("name") in ("click_control", "click_point") and args.get("button") == "double":
+        return True  # a double click opens a file or folder
     if cmd.get("name") == "write_text":
         return args.get("submit") == "enter"
     return cmd.get("name") not in ("click_control", "write_text", "focus_window", "scroll")
@@ -652,7 +670,7 @@ class Planner:
         redirected = False
         refreshed = bool(last_failure and getattr(turn, "refreshes", 0))
         restricted = getattr(turn, "_plan_restricted", False) or bool(
-            _AMBIGUOUS.search(last_failure) and not getattr(turn, "pending_change", None)
+            _ambiguous(last_failure) and not getattr(turn, "pending_change", None)
         )
         observed_pending = None
         idle_observations = 0
@@ -761,6 +779,19 @@ class Planner:
                     records.append("上一步已经观察到页面变化，请核实当前目标，不要重复点击。")
                     stalls = 0
             pending = bool(getattr(turn, "pending_change", None) or getattr(turn, "uncertain", None))
+            if (
+                restricted
+                and model_led
+                and not (blocked or pending or (controller and controller.restrict))
+            ):
+                # Look once, locally, then let the model judge the fresh view and go on. The
+                # duplicate guards still refuse the same step; one-shot submits never repeat.
+                turn.snapshot = await turn.observe()
+                turn.check()
+                turn._plan_restricted = restricted = False
+                records.append(
+                    "上一步结果未确认，已重新观察。先按最新画面核实它是否已生效，再继续；不要重复同一动作。"
+                )
             if blocked:
                 toolset = {n: v for n, v in toolset.items() if n in ("stop", "clarify")}
             elif pending or restricted:
@@ -1306,7 +1337,12 @@ class Planner:
                     and _safe_miss(getattr(turn, "last_failure", ""))
                 ):
                     rejected.add(name)
-                records.append("刚才的操作已经尝试。这次刷新后按新控件、图像或应用专用工具继续。")
+                node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
+                named = f"控件 {args['id']}（{str(node.get('name') or '')[:16]}）" if node else "这个动作"
+                records.append(
+                    f"{named}刚才已经执行过，不要再发同一个动作。按最新画面换一种途径继续："
+                    "别的控件、键盘快捷键（如 alt+up 返回上一级、esc 关闭弹出层）、坐标或应用专用工具。"
+                )
                 if not refreshed and hasattr(turn, "recover_view"):
                     await turn.recover_view(getattr(turn, "last_failure", ""))
                     refreshed = True
@@ -1322,7 +1358,7 @@ class Planner:
                 )
             ):
                 reason = getattr(turn, "last_failure", "") + " " + str(args.get("summary", ""))
-                if not (_BLOCKED.search(reason) or _AMBIGUOUS.search(reason)):
+                if not (_BLOCKED.search(reason) or _ambiguous(reason)):
                     if not refreshed:
                         refreshed = await turn.recover_view(reason)
                     redirected = True
@@ -1379,7 +1415,7 @@ class Planner:
             uncertain = bool(getattr(turn, "pending_change", None) or getattr(turn, "uncertain", None))
             if not uncertain and (
                 answer.get("verified") is False
-                or (not answer.get("ok") and (dispatched >= started or _AMBIGUOUS.search(reason)))
+                or (not answer.get("ok") and (dispatched >= started or _ambiguous(reason)))
             ):
                 turn._plan_restricted = restricted = True
             if (

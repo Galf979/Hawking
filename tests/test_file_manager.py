@@ -121,3 +121,17 @@ async def test_a_cut_button_marks_the_clipboard_as_the_turns_own(monkeypatch):
 def test_clipboard_receipts_count_as_progress():
     assert planner._RECEIPT.search("剪贴板已更新，未读取或记录其内容。")
     assert planner._RECEIPT.search("已粘贴本轮剪切或复制的内容，请从画面核对结果后继续。")
+
+
+def test_opening_or_navigating_ends_a_batch():
+    assert planner._final_step({"name": "click_control", "arguments": {"id": 3, "button": "double"}})
+    assert planner._final_step({"name": "press", "arguments": {"keys": "alt+up"}})
+    assert not planner._final_step({"name": "click_control", "arguments": {"id": 3, "modifiers": "ctrl"}})
+    assert not planner._final_step({"name": "press", "arguments": {"keys": "ctrl+x"}})
+
+
+def test_a_failure_that_sent_nothing_is_not_uncertain():
+    assert not planner._ambiguous("未确认普通可编辑输入框，未向其他区域发送按键")
+    assert not planner._ambiguous("焦点不在表格单元格，未输入")
+    assert planner._ambiguous("已派发点击，结果未确认")
+    assert planner._ambiguous("目标应用未及时响应，可能已生效")

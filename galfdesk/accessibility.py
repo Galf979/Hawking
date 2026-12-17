@@ -517,6 +517,13 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
             hint["focused"] = True  # where typing lands now (e.g. an in-place rename box)
         if role in ("CheckBox", "RadioButton") and (state := _checked(node, library)) is not None:
             hint["checked"] = state  # a tiny tick is often invisible in a frame diff
+        if role in ("ListItem", "TreeItem", "TabItem") and "Document" not in parent_roles:
+            try:
+                item = _pattern(node, library, "SelectionItem")
+                if item is not None and item.CurrentIsSelected:
+                    hint["selected"] = True  # multi-select: ctrl+click on it would unselect it
+            except (*_UI_ERROR, AttributeError):
+                pass
         if label and label != name and len(label) <= 48:
             hint["label"] = label
         if "Document" in parent_roles:

@@ -15,6 +15,18 @@
 
 结果追加到 `evals/results/runs.jsonl`（已忽略，不提交）。`--trace` 会记录每次规划请求时模型看到的反馈和它的原始回答，用来定位失败原因。
 
+### 固定决策回放（调试输入层）
+
+`--script 文件.json` 用文件里的决策代替模型，按顺序逐步执行，不调用规划模型。模型失败时，用它把同一串操作在真实应用里稳定复现，判断问题出在模型还是输入层。文件是规划回答的 JSON 数组；`"id": "@focused"` 取观察里标记为焦点的控件，`"id": "@listitem:待办清单.txt"` 取该角色下名称或标签完全相同的第一个控件，找不到就去掉 id（在当前焦点输入）。
+
+```json
+[
+  {"name": "press", "arguments": {"keys": "ctrl+shift+n"}, "objective": "新建归档文件夹", "criteria": ["存在归档文件夹"]},
+  {"name": "observe", "arguments": {}},
+  {"name": "write_text", "arguments": {"id": "@focused", "text": "归档", "submit": "enter"}}
+]
+```
+
 ## 场景
 
 | 场景 | 应用 | 判定 |

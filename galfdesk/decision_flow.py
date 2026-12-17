@@ -31,7 +31,7 @@ relation 取 new/continue/correct/undo/question。remaining 为执行本步后�
 notes 数组记下本步读到、之后还要用的事实（名称、数值、价格），没有新事实给空数组；换页或换应用前先记下，之后直接用 notes，不要回去重看。
 接下来几步不必看中间结果（如依次填写多个字段、连续按键）时，用 actions 数组一次给出至多 5 步，每步 {"name","arguments"}，省略外层 name 和 arguments；提交、发送、保存、删除只能是最后一步。任何一步失败或页面变化，后续步骤自动作废。
 同一按钮或按键有意再按（计算器连按、翻页、数量加一）时加 "again":true，前提是画面已证明上一次生效。
-输入框、数值框、下拉框、多行文本框都直接 write_text(id,text) 一步完成，不要先点击再输入。多选文件或列表项：先单击第一项，再对其余项用 click_control 带 modifiers='ctrl' 逐个加选（shift 连选），然后对选中项一次操作（如 ctrl+x 剪切、进入目标文件夹后 ctrl+v）。重命名文件：选中后按 f2，再 write_text 写完整新名称（含扩展名），mode='replace'，submit='enter'。view.focus 表示键盘焦点已在某个输入框（如新建文件夹后的重命名框、正在编辑的单元格），这时 write_text 省略 id 和坐标直接输入，不要改写别的输入框。控件带 offscreen（above/below）表示在可视区外，直接用它的 id 操作，会先自动滚入视野，不要估坐标去点窗口边缘。电子表格的单元格不在控件列表里：先 click_point 点中起始单元格，或往名称框 write_text 单元格地址并 submit='enter'，然后 write_text 不带 id 和坐标，一次写入整块：同一行的各列用 \\t，换到下一行用 \\n；竖着写一列就是每个值后跟 \\n，如 金额\\n=B2*C2\\n=B3*C3。不要把多行内容写进名称框或编辑栏。"""
+输入框、数值框、下拉框、多行文本框都直接 write_text(id,text) 一步完成，不要先点击再输入。多选文件或列表项：先单击第一项，再对其余项用 click_control 带 modifiers='ctrl' 逐个加选（shift 连选；已选中的项带 selected，对它再 ctrl 点击会取消选中），然后对选中项一次操作（如 ctrl+x 剪切、进入目标文件夹后 ctrl+v）。重命名文件：选中后按 f2，再 write_text 写完整新名称（含扩展名），mode='replace'，submit='enter'。view.focus 表示键盘焦点已在某个输入框（如新建文件夹后的重命名框、正在编辑的单元格），这时 write_text 省略 id 和坐标直接输入，不要改写别的输入框。控件带 offscreen（above/below）表示在可视区外，直接用它的 id 操作，会先自动滚入视野，不要估坐标去点窗口边缘。电子表格的单元格不在控件列表里：先 click_point 点中起始单元格，或往名称框 write_text 单元格地址并 submit='enter'，然后 write_text 不带 id 和坐标，一次写入整块：同一行的各列用 \\t，换到下一行用 \\n；竖着写一列就是每个值后跟 \\n，如 金额\\n=B2*C2\\n=B3*C3。不要把多行内容写进名称框或编辑栏。"""
 
 
 def model():
