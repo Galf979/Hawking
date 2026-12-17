@@ -669,6 +669,25 @@ class VirtualTurn(DesktopTurn):
     async def protect_entry(self, hwnd):
         await self.runtime.inject(self, self.runtime.io.protect_entry, hwnd, focus=hwnd)
 
+    async def page_text_fallback(self):
+        """Visible text of the bound window and its positions (0..1000), read on this machine."""
+        r = self.runtime
+        h = self.target["hwnd"]
+        box = tuple(self.rectangle)
+        try:
+            if await asyncio.to_thread(accessibility.private_scene, h):
+                return None  # never read a window that shows a password or a key
+            jpeg, scope = await asyncio.wait_for(
+                turn_view.evidence_frame(self, after=getattr(self, "dispatched_at", 0) or 0), 1.0
+            )
+            if scope != "window" or not jpeg:
+                return None
+            pixels = await r.screen.window.crop(box)
+            lines = await asyncio.wait_for(asyncio.to_thread(perception._ocr, pixels, box, box), 2.0)
+        except (TimeoutError, ValueError, OSError, RuntimeError, ProtocolFailure):
+            return None
+        return [{"text": line["text"][:40], "xy": line["xy"]} for line in lines[:60]] or None
+
     def owned_popups(self, hwnd):
         """Visible menus and dropdowns the target itself opened, topmost first.
 
@@ -939,6 +958,18 @@ class VirtualTurn(DesktopTurn):
                     # Lets the duplicate guards tell one id-less write from another field's.
                     self.focus_rid = tuple(focus.pop("runtime_id", ()) or ()) or None
                     view["focus"] = focus
+            if (
+                self.target
+                and self.rectangle
+                and not receipt_only
+                and vis.in_web
+                and sum(1 for e in self.elements.values() if e.get("in_document")) <= 2
+            ):
+                # The browser exposes no page tree right now (it happens after some
+                # navigations): give the model the visible text with exact positions instead
+                # of leaving it to estimate coordinates from the picture.
+                if text := await self.page_text_fallback():
+                    view["page_ocr"] = text
             if self.target and self.rectangle and not receipt_only and page_pen.observe:
                 if canvas := await page_pen.observe(self):
                     view["canvas"] = canvas

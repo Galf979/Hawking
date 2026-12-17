@@ -294,3 +294,25 @@ def test_a_hung_spreadsheet_is_not_queried(monkeypatch):
     with pytest.raises(ValueError):
         si._grid_text({"hwnd": 1}, "甲\n", device, lambda: None)
     assert queried == []  # bounded in time, never blocked on a hung provider
+
+
+@pytest.mark.asyncio
+async def test_a_page_without_a_tree_is_read_locally(monkeypatch):
+    import galfdesk.virtual as v
+
+    r, t = make_turn()
+    t.target = dict(hwnd=15, pid=22)
+    t.rectangle = (0, 0, 1000, 800)
+    monkeypatch.setattr(r, "screen", NS(window=NS(crop=AsyncMock(return_value="pixels")), close=AsyncMock()))
+    monkeypatch.setattr(v.accessibility, "private_scene", lambda h: False)
+    monkeypatch.setattr(v.turn_view, "evidence_frame", AsyncMock(return_value=(b"jpeg", "window")))
+    monkeypatch.setattr(v.perception, "_ocr", lambda px, box, rect: [{"text": "加入购物车", "xy": [291, 403], "source": "ocr"}])
+    try:
+        assert await t.page_text_fallback() == [{"text": "加入购物车", "xy": [291, 403]}]
+        monkeypatch.setattr(v.accessibility, "private_scene", lambda h: True)
+        assert await t.page_text_fallback() is None  # a password on screen: nothing is read
+        monkeypatch.setattr(v.accessibility, "private_scene", lambda h: False)
+        monkeypatch.setattr(v.turn_view, "evidence_frame", AsyncMock(return_value=(None, "desktop")))
+        assert await t.page_text_fallback() is None
+    finally:
+        await r.shutdown()
