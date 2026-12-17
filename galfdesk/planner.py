@@ -300,6 +300,16 @@ def _hoist_arguments(cmd, schema):
     return {**cmd, "arguments": fields} if fields else cmd
 
 
+def _status_only(cmd, toolset):
+    """A reply that only reports (remaining/notes/relation, no tool) after "先观察" feedback
+    is an observation, not an invalid tool call."""
+    if cmd.get("name") or cmd.get("actions") or "observe" not in toolset:
+        return cmd
+    if any(k in cmd for k in ("remaining", "notes", "relation", "completion")):
+        return {**cmd, "name": "observe", "arguments": {}}
+    return cmd
+
+
 def _alias_arguments(cmd, schema):
     """{"window_id": 2} for focus_window(window): when exactly one required field is missing
     and exactly one unknown field of the same JSON type was given, rename it."""
@@ -1111,6 +1121,7 @@ class Planner:
                 plan_queue[:] = steps
             cmd = _hoist_arguments(cmd, turn.schema)
             cmd = _alias_arguments(cmd, turn.schema)
+            cmd = _status_only(cmd, toolset)
             name = cmd.get("name")
             args = cmd.get("arguments", {})
             if not isinstance(name, str) or name not in toolset or not isinstance(args, dict):

@@ -434,3 +434,10 @@ def test_later_steps_may_omit_the_goal(monkeypatch):
     session_reasoning.update_objective(turn, {"name": "write_text", "remaining": "点提交"})
     assert turn.model_objective == "填表并提交" and turn.criteria == ["已提交"]
     assert turn.remaining == "点提交"
+
+
+def test_status_only_reply_becomes_an_observation():
+    toolset = {"observe": [], "write_text": ["text"]}
+    cmd = planner._status_only({"remaining": "点保存", "notes": ["输入框为 6"]}, toolset)
+    assert cmd["name"] == "observe" and cmd["arguments"] == {}
+    assert planner._status_only({"remaining": "x"}, {"write_text": []}).get("name") is None

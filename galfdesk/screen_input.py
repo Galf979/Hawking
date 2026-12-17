@@ -1024,7 +1024,15 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
         and getattr(turn, "_clicked_revision", None) == revision
         else False
     )
-    rid, _ = _field(win, expected, clicked_focus=location)
+    # Nothing has been typed yet: a browser may need a moment to move focus after the click.
+    for attempt in range(3):
+        try:
+            rid, _ = _field(win, expected, clicked_focus=location)
+            break
+        except ValueError:
+            if attempt == 2 or stale():
+                raise
+            time.sleep(0.08)
     # Only the very first lookup can follow a newly mounted inner editor.
     # Retain its exact identity for every subsequent group of characters.
     proof = location if rid[0] == "native" else bool(location)
