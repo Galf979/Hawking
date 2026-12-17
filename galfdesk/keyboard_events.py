@@ -218,6 +218,33 @@ def authorize(turn, chords):
     return action
 
 
+# A Paste command chosen from a menu or a toolbar ("粘贴", "粘贴快捷方式", "粘贴为纯文本", "Paste").
+PASTE_COMMAND = re.compile(r"^(?:选择性)?(?:粘贴|paste)", re.I)
+
+
+def paste_authorized(turn):
+    """A Paste menu item or button takes the same clipboard rules as ctrl+v: the user asked
+    for it in this turn, the content is this turn's own copy (pasted once) or else the
+    paste ends editing. Returns (stamp, own)."""
+    authorize(turn, ["ctrl+v"])
+    stamp = clipboard_sequence()
+    if not stamp:
+        raise ValueError("剪贴板状态不可确认，未粘贴")
+    if getattr(turn, "_copy_attempted", False) and stamp != getattr(turn, "_copied_stamp", None):
+        raise ValueError("上一复制没有可核实的新内容，未粘贴旧剪贴板")
+    own = getattr(turn, "_copied_stamp", None) == stamp
+    if own and stamp in getattr(turn, "_pasted_stamps", ()):
+        raise ValueError("这份剪切或复制的内容已经粘贴过，未重复粘贴")
+    return stamp, own
+
+
+def paste_done(turn, stamp, own):
+    if own:
+        turn._pasted_stamps = {*getattr(turn, "_pasted_stamps", ()), stamp}
+    else:
+        turn._pasted_clipboard = True
+
+
 def dispatch_chords(turn, win, args, device, check, focus, editor):
     """Each NativeDesktop.press emits a balanced SendInput batch. No key remains held across waits."""
     chords = validate_sequence(args["keys"])

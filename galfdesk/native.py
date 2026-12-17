@@ -168,6 +168,10 @@ def _keys(chord):
     return [*modifiers, main]
 
 
+class UserActive(InterruptedError):
+    """The user is holding a key or a mouse button: their input, never ours."""
+
+
 class NativeDesktop:
     """One instance per desktop controller. All hooks are removed on close."""
 
@@ -291,7 +295,7 @@ class NativeDesktop:
             C.VK_MBUTTON,
         )
         if any(api.GetAsyncKeyState(k) & 0x8000 for k in held):
-            raise InterruptedError("检测到用户仍按住按键或鼠标，操作暂停")
+            raise UserActive("检测到用户仍按住按键或鼠标，操作暂停")
 
     def _emit(self, *events, release=False):
         if not release:

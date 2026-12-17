@@ -20,7 +20,7 @@ import win32process
 
 from . import accessibility, displays, keyboard_events, session_reasoning, turn_view
 from .desktop_screen import normal, point
-from .native import NativeDesktop, _at, _physical
+from .native import NativeDesktop, UserActive, _at, _physical
 
 
 @contextmanager
@@ -596,6 +596,11 @@ async def pointer_action(turn, name, args, elem):
         clip_button = bool(
             button == "left" and not modifiers and elem and _CLIP_BUTTON.match(elem.get("name") or "")
         )
+        paste = (
+            keyboard_events.paste_authorized(turn)
+            if button == "left" and elem and keyboard_events.PASTE_COMMAND.match(elem.get("name") or "")
+            else None
+        )
         before = keyboard_events.clipboard_sequence() if clip_button else None
         await perform(
             turn,
@@ -606,6 +611,8 @@ async def pointer_action(turn, name, args, elem):
             **({"modifiers": modifiers} if modifiers else {}),
             **({"hint": elem} if elem and elem.get("runtime_id") else {}),
         )
+        if paste:
+            keyboard_events.paste_done(turn, *paste)
         if modifiers:
             return f"已按住 {modifiers} 点击，请从画面核对选中项。"
         if clip_button and await _own_clipboard(turn, before):
@@ -893,6 +900,13 @@ def _grid_cell(api, lib, win):
     )
 
 
+# Formulas that reach outside the workbook: web requests, external files, DDE, macros.
+_RISKY_FORMULA = re.compile(
+    r"WEBSERVICE|FILTERXML|HYPERLINK|IMPORT\w*|\bCALL\b|REGISTER|EXEC|RTD|\||\[|https?:|\\\\",
+    re.I,
+)
+
+
 def _grid_text(win, text, device, check):
     """Enter a block into a spreadsheet: values typed, Tab between columns, Enter after a row.
 
@@ -904,6 +918,9 @@ def _grid_text(win, text, device, check):
     rows = text.split("\n")
     if rows and rows[-1] == "":
         rows.pop()
+    for value in (v for row in rows for v in row.split("\t")):
+        if value[:1] in "=+-@" and _RISKY_FORMULA.search(value):
+            raise ValueError("公式含网络、外部链接或 DDE 调用，未写入；只用单元格运算和常用函数。")
     for done, row in enumerate(rows):
         # Queued keystrokes may still be committing the previous row; wait for a cell focus.
         # A busy spreadsheet refuses UI Automation for a moment: that is "not yet", not an error.
@@ -1058,7 +1075,7 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
                 or turn.speech_revision != revision
                 or r.worker_stopped(turn, abort)
             )
-            if stopped or "用户" in str(exc):
+            if stopped or isinstance(exc, UserActive) or isinstance(exc.__cause__, UserActive):
                 raise  # a revised request, a stop or the user's own input ends the turn
             # The window reacted to an earlier key of this sequence (a page or folder opened).
             raise PartialInput(

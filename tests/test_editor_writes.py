@@ -472,3 +472,38 @@ async def test_an_unconfirmed_step_is_looked_at_once_then_work_goes_on(session):
     await planner.Planner("写一段话").continue_task(turn)
     assert [name for name, _ in turn.sent] == ["click_control", "write_text", "finish"]
     assert turn.observe.await_count >= 1  # looked before acting again
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_send_is_never_resent_by_another_route(session):
+    turn, response = session
+    turn.runtime.model_led = True
+    from galfdesk.virtual import SYSTEM_SCHEMA
+
+    names = ("click_control", "write_text", "press", "observe", "stop", "finish")
+    turn.schema = {name: SYSTEM_SCHEMA[name] for name in names}
+    turn.model_options = {"tools": [{"name": n, "description": n} for n in names]}
+    turn.elements[3] = {"runtime_id": [42, 3], "role": "button", "name": "发送"}
+    outcomes = iter([{"ok": False, "feedback": "已派发点击，结果未确认"}])
+
+    async def execute(batch):
+        (command,) = batch
+        turn.sent.append((command.name, json.loads(command.arguments)))
+        if command.name in ("finish", "stop"):
+            turn.result = {"mode": command.name}
+        turn.trail.append((command.name, True))
+        return next(outcomes, {"ok": True, "feedback": "已执行"})
+
+    turn.apply = AsyncMock(side_effect=execute)
+    response.side_effect = [
+        {**step("click_control", id=3), "objective": "发消息", "criteria": ["消息已发出"]},
+        step("press", keys="enter"),
+        step("press", keys="enter"),
+        step("stop", summary="发送结果不确定，请你确认"),
+    ]
+    try:
+        await planner.Planner("把消息发出去").continue_task(turn)
+    except Exception:
+        pass  # a stalled, observe-only turn may end with a failure; it must not resend
+    assert ("press", {"keys": "enter"}) not in turn.sent
+    assert turn._restricted_one_shot is True

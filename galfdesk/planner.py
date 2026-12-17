@@ -168,8 +168,13 @@ _AMBIGUOUS = re.compile(
 _NOT_SENT = re.compile(r"未向其他区域发送|未发送按键|未发送任何|未输入|未写入|未点击|未派发")
 
 
+_PARTLY_SENT = re.compile(r"已输入|已写入|已发送|已点击|已派发|部分")
+
+
 def _ambiguous(reason):
-    return bool(_AMBIGUOUS.search(reason) and not _NOT_SENT.search(reason))
+    return bool(
+        _AMBIGUOUS.search(reason) and not (_NOT_SENT.search(reason) and not _PARTLY_SENT.search(reason))
+    )
 
 
 _MISSED = re.compile(
@@ -420,6 +425,35 @@ _ONE_SHOT_KEYS = frozenset(
     ("enter", "return", "ctrl+enter", "shift+enter", "delete", "ctrl+delete", "ctrl+backspace")
 )
 REPEATABLE = frozenset(("click_control", "press", "key_sequence", "focus_window"))
+
+
+def _one_shot_step(turn, name, args):
+    """Submitting, sending, deleting, paying, saving or confirming: never re-sent, by any
+    route, while its effect is unknown."""
+    if name == "write_text":
+        return args.get("submit") == "enter"
+    if name in ("press", "key_sequence"):
+        return bool(_ONE_SHOT_KEYS.intersection(str(args.get("keys", "")).lower().split()))
+    if name not in ("click_control", "click_point"):
+        return False
+    node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
+    if node is None and name == "click_point" and all(type(args.get(k)) is int for k in ("x", "y")):
+        from .desktop_screen import point
+
+        rect = getattr(getattr(getattr(turn, "runtime", None), "screen", None), "rect", None)
+        try:
+            x, y = point(rect, args["x"], args["y"]) if rect else (None, None)
+        except (TypeError, ValueError):
+            x = y = None
+        if x is not None:
+            near = [
+                ((e["x"] - x) ** 2 + (e["y"] - y) ** 2, e)
+                for e in turn.elements.values()
+                if isinstance(e.get("x"), int) and abs(e["x"] - x) <= 40 and abs(e["y"] - y) <= 24
+            ]
+            node = min(near, key=lambda row: row[0])[1] if near else None
+    label = " ".join(str((node or {}).get(k) or "") for k in ("name", "label"))
+    return bool(_ONE_SHOT.search(label))
 
 
 _TOGGLE = re.compile(r"展开|收起|折叠|播放|暂停|开关|勾选|全选|显示|隐藏|静音|\b(?:expand|collapse|play|pause|toggle|mute|show|hide)\b", re.I)
@@ -782,6 +816,8 @@ class Planner:
             if (
                 restricted
                 and model_led
+                and getattr(turn, "_plan_restricted", False) is True
+                and getattr(turn, "_restricted_one_shot", True) is False
                 and not (blocked or pending or (controller and controller.restrict))
             ):
                 # Look once, locally, then let the model judge the fresh view and go on. The
@@ -1339,11 +1375,17 @@ class Planner:
                     rejected.add(name)
                 node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
                 named = f"控件 {args['id']}（{str(node.get('name') or '')[:16]}）" if node else "这个动作"
-                records.append(
-                    f"{named}刚才已经执行过，不要再发同一个动作。按最新画面换一种途径继续："
-                    "别的控件、键盘快捷键（如 alt+up 返回上一级、esc 关闭弹出层）、坐标或应用专用工具。"
-                    "若画面已变、确需对新的选中项再做一次（如再次剪切），决策里加 again=true。"
-                )
+                if _one_shot_step(turn, name, args):
+                    records.append(
+                        f"{named}是提交、发送或删除类操作，已经执行过，不会重发。"
+                        "先按最新画面核实结果，不要换别的方式再提交一次。"
+                    )
+                else:
+                    records.append(
+                        f"{named}刚才已经执行过，不要再发同一个动作。按最新画面换一种途径继续："
+                        "别的控件、键盘快捷键（如 alt+up 返回上一级、esc 关闭弹出层）、坐标或应用专用工具。"
+                        "若画面已变、确需对新的选中项再做一次（如再次剪切），决策里加 again=true。"
+                    )
                 if not refreshed and hasattr(turn, "recover_view"):
                     await turn.recover_view(getattr(turn, "last_failure", ""))
                     refreshed = True
@@ -1419,6 +1461,8 @@ class Planner:
                 or (not answer.get("ok") and (dispatched >= started or _ambiguous(reason)))
             ):
                 turn._plan_restricted = restricted = True
+                # A submit/send/delete whose effect is unknown keeps the turn observing only.
+                turn._restricted_one_shot = _one_shot_step(turn, name, args)
             if (
                 not answer.get("ok")
                 and dispatched < started

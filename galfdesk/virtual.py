@@ -678,13 +678,16 @@ class VirtualTurn(DesktopTurn):
         try:
             if not hwnd or not gui.IsWindow(hwnd) or not gui.IsWindowEnabled(hwnd):
                 return []
-            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            thread, pid = win32process.GetWindowThreadProcessId(hwnd)
             found = []
 
             def visit(h, _):
                 if h != hwnd and gui.IsWindowVisible(h):
-                    menu = gui.GetClassName(h) == "#32768"
-                    if (menu or gui.GetWindow(h, 4) == hwnd) and win32process.GetWindowThreadProcessId(h)[1] == pid:  # GW_OWNER
+                    h_thread, h_pid = win32process.GetWindowThreadProcessId(h)
+                    # A classic menu is created on the thread that opened it; explorer.exe also
+                    # hosts the desktop and taskbar, so its process alone proves nothing.
+                    menu = gui.GetClassName(h) == "#32768" and h_thread == thread
+                    if (menu or gui.GetWindow(h, 4) == hwnd) and h_pid == pid:  # GW_OWNER
                         left, top, right, bottom = gui.GetWindowRect(h)
                         if right - left >= 24 and bottom - top >= 16:
                             found.append((h, (left, top, right - left, bottom - top)))
@@ -712,10 +715,14 @@ class VirtualTurn(DesktopTurn):
         ):
             raise ValueError("弹出菜单里的目标不是可核实的标准控件")
         await self.confirm("选择 " + elem["name"][:30], xy=(elem["x"], elem["y"]))
+        kb = screen_input.keyboard_events
         clip = bool(screen_input._CLIP_BUTTON.match(elem.get("name") or ""))
-        before = screen_input.keyboard_events.clipboard_sequence() if clip else None
+        paste = kb.paste_authorized(self) if kb.PASTE_COMMAND.match(elem.get("name") or "") else None
+        before = kb.clipboard_sequence() if clip else None
         await r.ui_query(accessibility.invoke_item, popup, elem)
         self.dispatched_at = time.perf_counter()
+        if paste:
+            kb.paste_done(self, *paste)
         if clip and await screen_input._own_clipboard(self, before):
             return f"已在弹出菜单中选择“{elem['name'][:30]}”，剪贴板已更新，未读取或记录其内容。"
         return f"已在弹出菜单中选择“{elem['name'][:30]}”，请从画面核对结果。"
