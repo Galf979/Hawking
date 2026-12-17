@@ -34,6 +34,7 @@ credentials/
 **/owner-voice.*
 作品/
 evidence/
+evals/results/
 private/
 dist/
 build/

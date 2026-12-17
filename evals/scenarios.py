@@ -1,0 +1,388 @@
+"""Scenario definitions. Each one opens real applications, gives one spoken-style command
+and checks the real end state (files, UIA, the local site's server state, Excel COM)."""
+
+import re
+import shutil
+import subprocess
+import time
+import winreg
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import desktop
+from .site import PRODUCTS, REVENUE, Site
+
+# Physical pixels on the second display (0,1440)-(2560,3040) at 125%, away from the user's work.
+PRIMARY = (60, 1480, 1900, 1480)
+LEFT = (20, 1480, 1260, 1500)
+RIGHT = (1290, 1480, 1250, 1500)
+
+
+@dataclass
+class Context:
+    name: str
+    work: Path
+    site: Site | None = None
+    pids: set = field(default_factory=set)
+    windows: dict = field(default_factory=dict)
+    cleanup: list = field(default_factory=list)
+    data: dict = field(default_factory=dict)
+
+    def fresh(self):
+        if self.work.exists():
+            shutil.rmtree(self.work, ignore_errors=True)
+        self.work.mkdir(parents=True, exist_ok=True)
+
+    def teardown(self):
+        for step in reversed(self.cleanup):
+            try:
+                step()
+            except Exception:
+                pass
+        self.cleanup.clear()
+        if self.site:
+            self.site.close()
+            self.site = None
+
+
+@dataclass
+class Scenario:
+    name: str
+    category: str
+    command: str
+    setup: Callable[[Context], int]
+    check: Callable[[Context], tuple]
+    budget: float = 180.0
+    steps_hint: int = 0  # rough number of UI actions a careful human needs
+
+
+# ---------------------------------------------------------------- app launchers
+
+
+def app_path(exe):
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}") as k:
+                return winreg.QueryValue(k, None)
+        except OSError:
+            continue
+    return exe
+
+
+def open_notepad(ctx, filename, content="", rect=PRIMARY):
+    path = ctx.work / filename
+    path.write_text(content, encoding="utf-8")
+    stem = path.stem
+    hwnd, pid, _ = desktop.launch(
+        ["notepad.exe", str(path)],
+        lambda p, t, c, e: e == "notepad.exe" and stem in t,
+    )
+    ctx.pids.add(pid)
+    ctx.cleanup.append(lambda: desktop.kill(pid))
+    desktop.settle(hwnd, rect)
+    ctx.windows["notepad"] = hwnd
+    ctx.data["notepad_file"] = path
+    return hwnd
+
+
+def open_calc(ctx, rect=None):
+    before = desktop.pids_of("CalculatorApp.exe")
+    hwnd, pid, _ = desktop.launch(
+        ["calc.exe"],
+        lambda p, t, c, e: ("计算器" in t or "Calculator" in t) and c == "ApplicationFrameWindow",
+    )
+    time.sleep(0.8)
+    for app_pid in desktop.pids_of("CalculatorApp.exe") - before:
+        ctx.pids.add(app_pid)
+        ctx.cleanup.append(lambda p=app_pid: desktop.kill(p))
+    ctx.cleanup.append(lambda: desktop.close_window(hwnd))
+    if rect:
+        desktop.settle(hwnd, rect)
+    ctx.windows["calc"] = hwnd
+    return hwnd
+
+
+def open_edge(ctx, path, title, rect=PRIMARY):
+    if desktop.EDGE is None:
+        raise RuntimeError("没有找到 Microsoft Edge")
+    if ctx.site is None:
+        ctx.site = Site()
+    profile = ctx.work / "edge-profile"
+    hwnd, pid, _ = desktop.launch(
+        [
+            str(desktop.EDGE),
+            f"--user-data-dir={profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-sync",
+            "--disable-features=msEdgeSidebarV2,EdgeCollections,msShowFeedbackOnProfileCreation",
+            "--new-window",
+            ctx.site.url(path),
+        ],
+        lambda p, t, c, e: e == "msedge.exe" and title in t,
+        timeout=30,
+    )
+    ctx.pids.add(pid)
+    ctx.cleanup.append(lambda: desktop.kill(pid))
+    desktop.settle(hwnd, rect)
+    ctx.windows["edge"] = hwnd
+    return hwnd
+
+
+def open_explorer(ctx, folder, rect=PRIMARY):
+    name = folder.name
+    hwnd, pid, _ = desktop.launch(
+        ["explorer.exe", str(folder)],
+        lambda p, t, c, e: e == "explorer.exe" and c == "CabinetWClass" and name in t,
+    )
+    ctx.cleanup.append(lambda: desktop.close_window(hwnd))
+    desktop.settle(hwnd, rect)
+    ctx.windows["explorer"] = hwnd
+    return hwnd
+
+
+def open_excel(ctx, filename, rect=PRIMARY):
+    import xlsxwriter
+
+    path = ctx.work / filename
+    book = xlsxwriter.Workbook(str(path))
+    book.add_worksheet("Sheet1")
+    book.close()
+    stem = path.stem
+    hwnd, pid, _ = desktop.launch(
+        [app_path("excel.exe"), "/x", str(path)],
+        lambda p, t, c, e: e == "excel.exe" and c == "XLMAIN" and stem in t,
+        timeout=45,
+    )
+    ctx.pids.add(pid)
+    ctx.cleanup.append(lambda: desktop.kill(pid))
+    desktop.settle(hwnd, rect)
+    ctx.windows["excel"] = hwnd
+    ctx.data["excel_file"] = path
+    return hwnd
+
+
+# ---------------------------------------------------------------- oracles
+
+
+def lines_of(path):
+    raw = Path(path).read_bytes()
+    text = raw.decode("utf-8-sig", errors="replace")
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def calc_value(hwnd):
+    name = desktop.uia_name(hwnd, "CalculatorResults") or ""
+    digits = re.sub(r"[^\d.\-]", "", name.replace(",", ""))
+    return digits
+
+
+def excel_values(path, cells):
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    try:
+        book = win32com.client.GetObject(str(path))
+        sheet = book.Worksheets(1)
+        return {c: sheet.Range(c).Value for c in cells}
+    finally:
+        pythoncom.CoUninitialize()
+
+
+# ---------------------------------------------------------------- scenarios
+
+
+def setup_notepad_list(ctx):
+    ctx.fresh()
+    return open_notepad(ctx, "购物清单.txt")
+
+
+def check_notepad_list(ctx):
+    lines = lines_of(ctx.data["notepad_file"])
+    want = ["苹果", "香蕉", "酸奶", "面包", "鸡蛋"]
+    return lines == want, f"文件内容 {lines}"
+
+
+def setup_calc_chain(ctx):
+    ctx.fresh()
+    return open_calc(ctx, PRIMARY[:2] + (820, 1200))
+
+
+def check_calc_chain(ctx):
+    value = calc_value(ctx.windows["calc"])
+    return value in ("288", "288.0"), f"计算器显示 {value!r}"
+
+
+def setup_calc_to_notepad(ctx):
+    ctx.fresh()
+    open_notepad(ctx, "计算结果.txt", rect=RIGHT)
+    return open_calc(ctx, (LEFT[0], LEFT[1], 820, 1200))
+
+
+def check_calc_to_notepad(ctx):
+    text = " ".join(lines_of(ctx.data["notepad_file"]))
+    norm = text.replace(" ", "").replace("x", "×").replace("X", "×").replace("*", "×")
+    return "37×24=888" in norm, f"文件内容 {text!r}"
+
+
+def setup_explorer(ctx):
+    ctx.fresh()
+    folder = ctx.work / "整理测试"
+    folder.mkdir()
+    for name in ("会议纪要.txt", "待办清单.txt", "草稿.md"):
+        (folder / name).write_text(name, encoding="utf-8")
+    (folder / "report.docx").write_bytes(b"")
+    ctx.data["folder"] = folder
+    return open_explorer(ctx, folder)
+
+
+def check_explorer(ctx):
+    folder = ctx.data["folder"]
+    archive = folder / "归档"
+    names = sorted(p.name for p in folder.iterdir())
+    inside = sorted(p.name for p in archive.iterdir()) if archive.is_dir() else []
+    ok = (
+        archive.is_dir()
+        and inside == ["会议纪要.txt", "待办清单.txt"]
+        and sorted(names) == sorted(["归档", "草稿.md", "年度报告.docx"])
+    )
+    return ok, f"根目录 {names}，归档 {inside}"
+
+
+def setup_web_form(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/form", "城市徒步活动报名")
+
+
+def check_web_form(ctx):
+    forms = ctx.site.state.snapshot()["forms"]
+    want = {
+        "name": "王小明",
+        "city": "上海",
+        "people": "3",
+        "session": "周日上午",
+        "agree": "yes",
+        "memo": "自带午餐",
+    }
+    ok = len(forms) == 1 and all(forms[0].get(k, "").strip() == v for k, v in want.items())
+    return ok, f"提交 {forms}"
+
+
+def setup_web_shop(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/shop", "数码商城")
+
+
+def check_web_shop(ctx):
+    cart = ctx.site.state.snapshot()["cart"]
+    cheapest = min(
+        (p for p in PRODUCTS if p[2] == "耳机" and p[3] == "无线"), key=lambda p: p[4]
+    )[0]
+    return cart == {str(cheapest): 2}, f"购物车 {cart}"
+
+
+def setup_web_to_excel(ctx):
+    ctx.fresh()
+    open_excel(ctx, "季度营收.xlsx", rect=RIGHT)
+    return open_edge(ctx, "/table", "各季度营收", rect=LEFT)
+
+
+def check_web_to_excel(ctx):
+    cells = [f"{c}{r}" for r in range(1, 6) for c in "AB"]
+    values = excel_values(ctx.data["excel_file"], cells)
+    want_names = [r[0] for r in REVENUE]
+    want_q4 = [r[4] for r in REVENUE]
+    names = [str(values.get(f"A{i}") or "").strip() for i in range(1, 5)]
+    numbers = []
+    for i in range(1, 5):
+        try:
+            numbers.append(float(values.get(f"B{i}")))
+        except (TypeError, ValueError):
+            numbers.append(None)
+    try:
+        avg = float(values.get("B5"))
+    except (TypeError, ValueError):
+        avg = None
+    ok = (
+        names == want_names
+        and numbers == [float(v) for v in want_q4]
+        and avg is not None
+        and abs(avg - sum(want_q4) / 4) < 0.01
+    )
+    return ok, f"A列 {names} B列 {numbers} B5 {avg}"
+
+
+SCENARIOS = {
+    s.name: s
+    for s in (
+        Scenario(
+            "notepad_list",
+            "编辑",
+            "在这个记事本里写一个购物清单，每行一项，依次是苹果、香蕉、牛奶、面包、鸡蛋。写好后把牛奶改成酸奶，然后保存文件。",
+            setup_notepad_list,
+            check_notepad_list,
+            budget=150,
+            steps_hint=4,
+        ),
+        Scenario(
+            "calc_chain",
+            "计算",
+            "用计算器算一下 128 加 256 的和乘以 3，再除以 4。",
+            setup_calc_chain,
+            check_calc_chain,
+            budget=120,
+            steps_hint=6,
+        ),
+        Scenario(
+            "calc_to_notepad",
+            "跨应用",
+            "用计算器算 37 乘以 24，然后把算式和结果写进记事本，格式是 37×24=结果，最后保存记事本。",
+            setup_calc_to_notepad,
+            check_calc_to_notepad,
+            budget=180,
+            steps_hint=8,
+        ),
+        Scenario(
+            "explorer_organize",
+            "文件",
+            "在这个文件夹里新建一个名为“归档”的文件夹，把所有 txt 文件移到归档里，再把 report.docx 重命名为 年度报告.docx。",
+            setup_explorer,
+            check_explorer,
+            budget=240,
+            steps_hint=10,
+        ),
+        Scenario(
+            "web_form",
+            "网页",
+            "在这个报名页面帮我报名：姓名填王小明，城市选上海，同行人数 3 人，场次选周日上午，勾选同意活动须知，备注写自带午餐，然后提交。",
+            setup_web_form,
+            check_web_form,
+            budget=180,
+            steps_hint=8,
+        ),
+        Scenario(
+            "web_shop",
+            "网页长任务",
+            "在这个商城里找到最便宜的无线耳机，加入购物车，然后打开购物车把它的数量改成 2。",
+            setup_web_shop,
+            check_web_shop,
+            budget=240,
+            steps_hint=7,
+        ),
+        Scenario(
+            "web_to_excel",
+            "跨应用长任务",
+            "把网页上四家公司第四季度的营收抄到右边的 Excel 里：A 列写公司名，B 列写 Q4 营收，从第一行开始，然后在 B5 算出这四家的平均值。",
+            setup_web_to_excel,
+            check_web_to_excel,
+            budget=300,
+            steps_hint=12,
+        ),
+    )
+}
+
+
+def subprocess_quiet(*argv):
+    return subprocess.run(argv, capture_output=True, text=True, check=False)

@@ -235,6 +235,12 @@ async def _decision_image(turn, after):
     return frame.jpeg
 
 
+def _editor(turn, args):
+    """A document editor (Notepad, Word) where several distinct writes are normal editing."""
+    node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
+    return bool(node and node.get("role") == "document" and node.get("runtime_id"))
+
+
 def _control(turn, args):
     node = turn.elements.get(args["id"]) if type(args.get("id")) is int else None
     if node and node.get("runtime_id"):
@@ -407,6 +413,9 @@ class Planner:
         relocated = turn._plan_relocated
         after = time.perf_counter() if turn.trail else 0
         written = set()
+        # Text already sent to each document editor. A document may take several
+        # different writes (append lines, rewrite a line); an identical write may not.
+        edits = {}
         # An earlier provider may have written without preserving a stable
         # control identity. A handoff must not grant another write in that case.
         block_writes = any(name == "write_text" and ok for name, ok in turn.trail)
@@ -1029,6 +1038,7 @@ class Planner:
                 _signature(turn, name, args, match_point=True) if name == "click_point" else signature
             )
             target = (_window(turn), _control(turn, args))
+            edit = (str(args.get("text", "")), args.get("mode") or "insert")
             if (
                 name == "write_text"
                 and written
@@ -1038,6 +1048,7 @@ class Planner:
                     and controller.can_correct(args.get("id"))
                     and cmd.get("completion") == "repair"
                 )
+                and not (_editor(turn, args) and target in edits and edit not in edits[target])
             ):
                 records.append("此输入框已写入或无法区分。不要重复填写，请核对其他明确指定的目标。")
                 continue
@@ -1174,6 +1185,8 @@ class Planner:
                     block_writes = True
                 else:
                     written.add(target)
+                    if _editor(turn, args):
+                        edits.setdefault(target, set()).add(edit)
             records.append(receipt["feedback"])
             if not answer.get("ok"):
                 faults += 1

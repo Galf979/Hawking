@@ -1,0 +1,242 @@
+"""A local test website with a form, a paged shop with a cart, and a data table.
+
+Bound to 127.0.0.1 on a free port. `/state` reports what the agent actually did, for the
+oracle only. No script, cookie or external resource is used.
+"""
+
+import html
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+PRODUCTS = [
+    # id, name, category, kind, price
+    (1, "声浪 Pro 无线耳机", "耳机", "无线", 399),
+    (2, "城市通勤有线耳机", "耳机", "有线", 59),
+    (3, "轻羽 无线耳机 青春版", "耳机", "无线", 189),
+    (4, "机械键盘 K87 茶轴", "键盘", "有线", 329),
+    (5, "静音无线鼠标 M2", "鼠标", "无线", 79),
+    (6, "65W 氮化镓充电器", "充电器", "有线", 129),
+    (7, "降噪无线耳机 Air 3", "耳机", "无线", 699),
+    (8, "办公无线键鼠套装", "键盘", "无线", 149),
+    (9, "游戏有线鼠标 G5", "鼠标", "有线", 99),
+    (10, "运动 无线耳机 S1", "耳机", "无线", 149),
+    (11, "20W 快充头", "充电器", "有线", 39),
+    (12, "头戴式有线耳机 H8", "耳机", "有线", 239),
+]
+PER_PAGE = 6
+REVENUE = [
+    ("星辰科技", 1280, 1420, 1515, 1690),
+    ("蓝海物流", 860, 905, 990, 1012),
+    ("青禾食品", 455, 470, 502, 533),
+    ("远山能源", 2010, 1985, 2104, 2250),
+]
+
+STYLE = """<style>
+body{font-family:'Microsoft YaHei UI',sans-serif;font-size:17px;margin:28px;color:#1d2733}
+h1{font-size:26px} table{border-collapse:collapse;margin:12px 0}
+td,th{border:1px solid #b9c3cc;padding:8px 14px;text-align:left}
+label{display:block;margin:12px 0 4px} input,select,textarea{font-size:17px;padding:6px}
+button,input[type=submit]{font-size:17px;padding:6px 16px;margin:4px}
+nav a{margin-right:16px} .note{color:#56616b}
+</style>"""
+
+
+class State:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self.forms = []
+        self.cart = {}
+        self.events = []
+
+    def snapshot(self):
+        with self.lock:
+            return {
+                "forms": list(self.forms),
+                "cart": {str(k): v for k, v in self.cart.items()},
+                "events": list(self.events),
+            }
+
+
+def page(title, body):
+    return (
+        f"<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'><title>{html.escape(title)}"
+        f"</title>{STYLE}</head><body>"
+        "<nav><a href='/shop'>商城首页</a><a href='/cart'>购物车</a><a href='/form'>活动报名</a>"
+        "<a href='/table'>营收数据</a></nav>"
+        f"<h1>{html.escape(title)}</h1>{body}</body></html>"
+    )
+
+
+def form_page():
+    cities = "".join(f"<option>{c}</option>" for c in ("请选择", "北京", "上海", "广州", "深圳", "杭州"))
+    sessions = "".join(
+        f"<option>{c}</option>" for c in ("请选择", "周六上午", "周六下午", "周日上午", "周日下午")
+    )
+    return page(
+        "城市徒步活动报名",
+        "<form method='post' action='/form'>"
+        "<label for='name'>姓名</label><input id='name' name='name' aria-label='姓名'>"
+        f"<label for='city'>城市</label><select id='city' name='city' aria-label='城市'>{cities}</select>"
+        "<label for='people'>同行人数</label><input id='people' name='people' type='number' "
+        "aria-label='同行人数' min='1' max='9'>"
+        f"<label for='session'>场次</label><select id='session' name='session' aria-label='场次'>{sessions}</select>"
+        "<label><input type='checkbox' name='agree' value='yes' aria-label='我已阅读并同意活动须知'>"
+        " 我已阅读并同意活动须知</label>"
+        "<label for='memo'>备注</label><textarea id='memo' name='memo' rows='3' cols='40' aria-label='备注'>"
+        "</textarea><br><input type='submit' value='提交报名'></form>",
+    )
+
+
+def shop_page(query):
+    category = query.get("cat", [""])[0]
+    items = [p for p in PRODUCTS if not category or p[2] == category]
+    pages = max(1, (len(items) + PER_PAGE - 1) // PER_PAGE)
+    try:
+        number = min(pages, max(1, int(query.get("page", ["1"])[0])))
+    except ValueError:
+        number = 1
+    shown = items[(number - 1) * PER_PAGE : number * PER_PAGE]
+    cats = "".join(
+        f"<a href='/shop?cat={c}'>{c}</a>" for c in ("耳机", "键盘", "鼠标", "充电器")
+    )
+    rows = "".join(
+        f"<tr><td>{html.escape(n)}</td><td>{k}</td><td>¥{p}</td><td>"
+        f"<form method='post' action='/cart/add'><input type='hidden' name='id' value='{i}'>"
+        f"<input type='submit' value='加入购物车' aria-label='加入购物车 {html.escape(n)}'></form></td></tr>"
+        for i, n, _, k, p in shown
+    )
+    pager = " ".join(
+        f"<a href='/shop?{'cat=' + category + '&' if category else ''}page={x}'>第 {x} 页</a>"
+        for x in range(1, pages + 1)
+    )
+    return page(
+        "数码商城" + (f" · {category}" if category else ""),
+        f"<p>分类：<a href='/shop'>全部</a> {cats}</p>"
+        f"<p class='note'>第 {number} / {pages} 页</p>"
+        f"<table><tr><th>商品</th><th>连接</th><th>价格</th><th></th></tr>{rows}</table><p>{pager}</p>",
+    )
+
+
+def cart_page(state):
+    with state.lock:
+        cart = dict(state.cart)
+    if not cart:
+        return page("购物车", "<p>购物车是空的。</p>")
+    lookup = {p[0]: p for p in PRODUCTS}
+    rows = []
+    total = 0
+    for pid, qty in cart.items():
+        _, name, _, _, price = lookup[pid]
+        total += price * qty
+        rows.append(
+            f"<tr><td>{html.escape(name)}</td><td>¥{price}</td><td>"
+            f"<form method='post' action='/cart/update'><input type='hidden' name='id' value='{pid}'>"
+            f"<input name='qty' type='number' min='0' max='20' value='{qty}' aria-label='{html.escape(name)} 数量'>"
+            f"<input type='submit' value='更新数量' aria-label='更新 {html.escape(name)} 数量'></form></td>"
+            f"<td>¥{price * qty}</td></tr>"
+        )
+    return page(
+        "购物车",
+        "<table><tr><th>商品</th><th>单价</th><th>数量</th><th>小计</th></tr>"
+        + "".join(rows)
+        + f"</table><p>合计：¥{total}</p>",
+    )
+
+
+def table_page():
+    rows = "".join(
+        f"<tr><td>{n}</td>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>"
+        for n, *values in REVENUE
+    )
+    return page(
+        "2026 年各季度营收（万元）",
+        "<table><tr><th>公司</th><th>Q1</th><th>Q2</th><th>Q3</th><th>Q4</th></tr>"
+        f"{rows}</table><p class='note'>数据为测试样例。</p>",
+    )
+
+
+def make_handler(state):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, body, status=200, kind="text/html; charset=utf-8"):
+            data = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _redirect(self, where):
+            self.send_response(303)
+            self.send_header("Location", where)
+            self.end_headers()
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            if url.path in ("/", "/shop"):
+                self._send(shop_page(query))
+            elif url.path == "/cart":
+                self._send(cart_page(state))
+            elif url.path == "/form":
+                self._send(form_page())
+            elif url.path == "/table":
+                self._send(table_page())
+            elif url.path == "/state":
+                self._send(json.dumps(state.snapshot(), ensure_ascii=False), kind="application/json")
+            else:
+                self._send(page("未找到", "<p>页面不存在。</p>"), 404)
+
+        def do_POST(self):
+            size = int(self.headers.get("Content-Length") or 0)
+            fields = {k: v[-1] for k, v in parse_qs(self.rfile.read(size).decode("utf-8")).items()}
+            path = urlsplit(self.path).path
+            with state.lock:
+                state.events.append({"path": path, **fields})
+                if path == "/form":
+                    state.forms.append(fields)
+                elif path == "/cart/add" and fields.get("id", "").isdigit():
+                    pid = int(fields["id"])
+                    state.cart[pid] = state.cart.get(pid, 0) + 1
+                elif path == "/cart/update" and fields.get("id", "").isdigit():
+                    pid = int(fields["id"])
+                    try:
+                        qty = max(0, min(20, int(fields.get("qty", "0"))))
+                    except ValueError:
+                        qty = state.cart.get(pid, 0)
+                    if qty:
+                        state.cart[pid] = qty
+                    else:
+                        state.cart.pop(pid, None)
+            if path == "/form":
+                self._send(page("报名成功", f"<p>已收到 {html.escape(fields.get('name', ''))} 的报名。</p>"))
+            elif path.startswith("/cart"):
+                self._redirect("/cart" if path == "/cart/update" else "/shop?added=1")
+            else:
+                self._send(page("未找到", "<p>页面不存在。</p>"), 404)
+
+    return Handler
+
+
+class Site:
+    def __init__(self):
+        self.state = State()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.state))
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def url(self, path):
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()

@@ -1,0 +1,288 @@
+"""Run real-application scenarios through the production keyboard or voice path.
+
+    python -m evals.run                         # every scenario, keyboard path
+    python -m evals.run web_shop calc_chain     # selected scenarios
+    python -m evals.run --voice notepad_list    # synthesized speech through Seed Realtime
+    python -m evals.run --setup-only            # open and close the apps, no model calls
+
+The default is the product's system-pointer mode (real cursor and keyboard). A scenario only
+starts after the user has been idle for --idle seconds, and it yields the moment the user
+touches the mouse or keyboard; it is retried after the next idle period. The user's existing
+windows are never targets. --pointer background tests HWND-bound input instead.
+Results are appended to evals/results/runs.jsonl.
+"""
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+import qasync
+from PySide6.QtWidgets import QApplication
+
+from . import desktop
+from .scenarios import SCENARIOS, Context
+
+RESULTS = Path(__file__).resolve().parent / "results"
+
+
+def _short(value, limit=240):
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _timing(turn):
+    data = dict(getattr(turn, "timing", None) or {})
+    keep = {}
+    for key, value in data.items():
+        if isinstance(value, (int, float, str, bool)) or value is None:
+            keep[key] = value
+        elif isinstance(value, list) and len(value) <= 64:
+            keep[key] = value
+    return keep
+
+
+def install_trace(sink):
+    """Record each planner decision: the feedback the model saw and the JSON it returned."""
+    from galfdesk import planner
+
+    if getattr(planner.request_json, "_traced", False):
+        planner.request_json._sink = sink
+        return
+    original = planner.request_json
+
+    async def traced(system, payload, jpeg, *args, **kwargs):
+        started = time.perf_counter()
+        entry = {
+            "feedback": [_short(f, 220) for f in (payload.get("feedback") or [])][-6:],
+            "attempts": [_short(a, 200) for a in (payload.get("attempts") or [])][-3:],
+            "image": bool(jpeg),
+            "controls": len((payload.get("view") or {}).get("controls") or []),
+        }
+        try:
+            result = await original(system, payload, jpeg, *args, **kwargs)
+            entry["reply"] = _short(result, 400)
+            return result
+        except Exception as exc:
+            entry["error"] = f"{type(exc).__name__}: {_short(str(exc), 160)}"
+            raise
+        finally:
+            entry["ms"] = round((time.perf_counter() - started) * 1000)
+            traced._sink.append(entry)
+
+    traced._traced = True
+    traced._sink = sink
+    planner.request_json = traced
+
+
+async def run_one(scenario, args):
+    from galfdesk.diagnostics import Recorder
+    from galfdesk.island import _KeyboardFallback
+    from galfdesk.task_memory import TaskMemory
+    from galfdesk.virtual import VirtualRuntime
+
+    ctx = Context(scenario.name, RESULTS / "work" / scenario.name)
+    guard = desktop.Guard()
+    notes = []
+    decisions = []
+    if args.trace:
+        install_trace(decisions)
+    runtime = None
+    started = time.perf_counter()
+    record = {
+        "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "scenario": scenario.name,
+        "category": scenario.category,
+        "mode": "voice" if args.voice else "keyboard",
+        "pointer": args.pointer,
+        "profile": args.profile,
+        "command": scenario.command,
+    }
+    try:
+        primary = await asyncio.to_thread(scenario.setup, ctx)
+        for pid in ctx.pids:
+            guard.adopt(pid)
+        record["setup_s"] = round(time.perf_counter() - started, 1)
+        if args.setup_only:
+            await asyncio.sleep(1.0)
+            record["ok"] = None
+            return record
+
+        t0 = time.perf_counter()
+
+        def notice(kind, info):
+            if kind != "heartbeat" and len(notes) < 120:
+                notes.append([round(time.perf_counter() - t0, 2), kind, _short(str(info), 160)])
+
+        runtime = VirtualRuntime(
+            notice,
+            None,
+            lambda: None,
+            excluded=(),
+            share=False,
+            system_pointer=args.pointer == "system",
+            autonomous=True,
+            model_led=True,
+        )
+        manual = runtime._manual
+
+        def user_input(kind):
+            # Runs on the low-level hook thread. Injected input never reaches here.
+            if kind in ("mouse", "key") and not record.get("yielded"):
+                record["yielded"] = kind
+                runtime.loop.call_soon_threadsafe(runtime.stop)
+            manual(kind)
+
+        runtime._manual = user_input  # arm() hands this to the input monitor
+        guard.attach(runtime.screen.excluded)
+        runtime.enhance = True
+        runtime.planner_profile = args.profile
+        runtime.qwen_only = False
+        runtime.memory = TaskMemory()
+        runtime.recorder = Recorder(RESULTS / "telemetry")
+        runtime.last_foreign = primary
+        runtime.reply_voice = None
+        runtime.arm()
+        t0 = time.perf_counter()
+        evidence = {}
+        if args.voice:
+            from galfdesk.bench import feed_voice
+            from galfdesk.config import load_key
+            from galfdesk.seed import Seed
+            from galfdesk.speech import synthesize
+
+            task = await feed_voice(runtime, synthesize(scenario.command), Seed(load_key()), evidence)
+        else:
+            task = runtime.start(None, _KeyboardFallback(), text=scenario.command)
+        turn = runtime.turn
+        try:
+            await asyncio.wait_for(asyncio.shield(task), scenario.budget)
+        except TimeoutError:
+            record["harness_timeout"] = True
+            runtime.stop()
+            await asyncio.gather(task, return_exceptions=True)
+        except Exception as exc:  # the task's own failure; recorded below
+            record["task_exception"] = f"{type(exc).__name__}: {_short(str(exc), 160)}"
+        record["elapsed_s"] = round(time.perf_counter() - t0, 1)
+        first = getattr(turn, "first_action", None)
+        if first:
+            record["first_action_s"] = round(first - t0, 2)
+        trail = list(getattr(turn, "trail", []) or [])
+        record["calls"] = len(trail)
+        record["failed_calls"] = sum(1 for row in trail if not (row[1] if len(row) > 1 else True))
+        record["trail"] = [row[0] if len(row) > 0 else "?" for row in trail]
+        record["error"] = runtime.error
+        last = runtime.last or {}
+        record["result_mode"] = last.get("mode")
+        record["summary"] = _short(last.get("summary") or last.get("text") or "", 200)
+        record["timing"] = _timing(turn)
+        if evidence:
+            record["voice"] = {k: v for k, v in evidence.items() if isinstance(v, (int, float))}
+        await asyncio.sleep(0.6)  # let the target app flush (file writes, page loads)
+        ok, detail = await asyncio.to_thread(scenario.check, ctx)
+        record["ok"] = bool(ok)
+        record["detail"] = _short(detail, 300)
+        if record.get("yielded") and not ok:
+            record["ok"] = None  # the user took over; inconclusive, rerun later
+    except Exception as exc:
+        record["ok"] = False
+        record["harness_error"] = f"{type(exc).__name__}: {_short(str(exc), 200)}"
+        record["traceback"] = traceback.format_exc(limit=4)[-800:]
+    finally:
+        record["notes"] = notes
+        if decisions:
+            record["decisions"] = decisions
+        guard.close()
+        if runtime:
+            try:
+                runtime.stop(log=False)
+                await runtime.shutdown()
+            except Exception:
+                pass
+        await asyncio.to_thread(ctx.teardown)
+    return record
+
+
+def idle_seconds():
+    import win32api
+
+    return max(0, (win32api.GetTickCount() - win32api.GetLastInputInfo()) & 0xFFFFFFFF) / 1000
+
+
+async def wait_idle(seconds):
+    shown = False
+    while idle_seconds() < seconds:
+        if not shown:
+            print(f"WAIT  等待你空闲 {seconds:.0f} 秒后开始（系统鼠标模式会使用真实光标）", flush=True)
+            shown = True
+        await asyncio.sleep(1.0)
+
+
+async def main_async(args):
+    names = args.scenarios or list(SCENARIOS)
+    unknown = [n for n in names if n not in SCENARIOS]
+    if unknown:
+        raise SystemExit(f"未知场景: {unknown}. 可选: {list(SCENARIOS)}")
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for round_ in range(args.repeat):
+        for name in names:
+            for _attempt in range(3):
+                if args.pointer == "system" and not args.setup_only:
+                    await wait_idle(args.idle)
+                record = await run_one(SCENARIOS[name], args)
+                if not record.get("yielded") or record.get("ok") is not None:
+                    break
+                print(f"YIELD {name:18} 检测到你的操作，已停止，空闲后重试", flush=True)
+            record["round"] = round_ + 1
+            rows.append(record)
+            with (RESULTS / "runs.jsonl").open("a", encoding="utf-8") as fp:
+                fp.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            status = {True: "PASS", False: "FAIL", None: "SKIP" if record.get("yielded") else "SETUP"}[
+                record.get("ok")
+            ]
+            print(
+                f"{status:5} {name:18} {record.get('elapsed_s', '-'):>6}s "
+                f"calls={record.get('calls', '-')} failed={record.get('failed_calls', '-')} "
+                f"first={record.get('first_action_s', '-')}s "
+                f"| {record.get('detail') or record.get('harness_error') or ''}",
+                flush=True,
+            )
+            if record.get("ok") is False and args.verbose:
+                print("   trail:", record.get("trail"), flush=True)
+                print("   error:", record.get("error"), "| summary:", record.get("summary"), flush=True)
+                for note in record.get("notes", [])[-25:]:
+                    print("   ", note, flush=True)
+    done = [r for r in rows if r.get("ok") is not None]
+    if done:
+        passed = sum(1 for r in done if r["ok"])
+        print(f"\n{passed}/{len(done)} passed", flush=True)
+    return 0 if all(r.get("ok") is not False for r in rows) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("scenarios", nargs="*")
+    parser.add_argument("--voice", action="store_true")
+    parser.add_argument("--profile", default="realtime", choices=("realtime", "deepseek", "evolving", "turbo", "legacy"))
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--setup-only", action="store_true")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("--trace", action="store_true", help="记录每次规划决策的反馈与模型回答")
+    parser.add_argument("--pointer", default="system", choices=("system", "background"))
+    parser.add_argument("--idle", type=float, default=15.0, help="系统鼠标模式下，开始前需要的用户空闲秒数")
+    args = parser.parse_args()
+    app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    loop = qasync.QEventLoop(app)
+    asyncio.set_event_loop(loop)
+    with loop:
+        return loop.run_until_complete(main_async(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

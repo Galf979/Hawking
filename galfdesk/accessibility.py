@@ -206,10 +206,48 @@ def _kind(node, kinds):
 _TEXT_FIELDS = {"Edit", "Document", "ComboBox", "Spinner"}
 
 
+_FRAME_CLASS = "ApplicationFrameWindow"
+_GUEST_CLASS = "Windows.UI.Core.CoreWindow"
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+_user32.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+_user32.FindWindowExW.restype = wintypes.HWND
+_user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+
+
+def _app_pids(hwnd, pid):
+    """Processes that make up one app window.
+
+    A UWP frame (ApplicationFrameHost) shows exactly one app's CoreWindow, which runs in the
+    app's own process. Both belong to that app. Any other foreign process stays private.
+    """
+    pids = {pid}
+    if not hwnd:
+        return frozenset(pids)
+    name = ctypes.create_unicode_buffer(64)
+    if _user32.GetClassNameW(hwnd, name, 64) and name.value == _FRAME_CLASS:
+        child = _user32.FindWindowExW(hwnd, None, _GUEST_CLASS, None)
+        while child:
+            owner = wintypes.DWORD()
+            _user32.GetWindowThreadProcessId(child, ctypes.byref(owner))
+            if owner.value:
+                pids.add(owner.value)
+            child = _user32.FindWindowExW(hwnd, child, _GUEST_CLASS, None)
+    return frozenset(pids)
+
+
+def _element_pids(element):
+    try:
+        hwnd = element.CurrentNativeWindowHandle
+    except (*_UI_ERROR, AttributeError):
+        hwnd = 0
+    return _app_pids(hwnd, element.CachedProcessId)
+
+
 def _walk(root, kinds, *, point=None, masked=None):
     """Iterate the explicitly selected HWND's cached subtree, retaining each ancestor path."""
     stack = [(root, ())]
-    pid = root.CachedProcessId
+    pids = _element_pids(root)
     budget = _MAX_NODES
     while stack:
         node, parents = stack.pop()
@@ -225,14 +263,14 @@ def _walk(root, kinds, *, point=None, masked=None):
             parents
             and not node.CachedIsEnabled
             and not node.CachedIsPassword
-            and node.CachedProcessId != pid
+            and node.CachedProcessId not in pids
             and (root.CachedClassName or "").startswith("Chrome_WidgetWin_")
             and node.CachedClassName == "Intermediate D3D Window"
             and kinds.get(node.CachedControlType) == "Pane"
         ):
             continue
         private = (
-            node.CachedProcessId != pid
+            node.CachedProcessId not in pids
             or node.CachedIsPassword
             or _SENSITIVE.search(node.CachedClassName or "")
         )
@@ -276,7 +314,7 @@ def _walk(root, kinds, *, point=None, masked=None):
                 document = children.GetElement(0)
                 if (
                     kinds.get(document.CachedControlType) == "Document"
-                    and document.CachedProcessId == pid
+                    and document.CachedProcessId in pids
                     and document.CachedIsEnabled
                     and not document.CachedIsPassword
                     and not document.CachedIsOffscreen
@@ -484,9 +522,9 @@ def _validate_node(api, base, node, x, y):
         raise _Rejected(_RECHECK)
     walker = api.RawViewWalker
     cursor = node
-    pid = base.CachedProcessId
+    pids = _element_pids(base)
     for _ in range(_MAX_DEPTH):
-        if not cursor or cursor.CurrentProcessId != pid or cursor.CurrentIsPassword:
+        if not cursor or cursor.CurrentProcessId not in pids or cursor.CurrentIsPassword:
             raise _Rejected(_PROTECTED)
         if not cursor.CurrentIsEnabled and not (
             cursor.CurrentClassName == "Chrome_RenderWidgetHostHWND"
@@ -811,10 +849,11 @@ def _wheel_position(api, lib, hwnd, x, y, horizontal):
     node = api.ElementFromPoint(wintypes.POINT(x, y))
     walker = api.RawViewWalker
     position = None
+    pids = _app_pids(hwnd, base.CurrentProcessId)
     for _ in range(_MAX_DEPTH):
         if not node or node.CurrentIsPassword or node.CurrentIsOffscreen:
             return None
-        if node.CurrentProcessId != base.CurrentProcessId:
+        if node.CurrentProcessId not in pids:
             return None
         if position is None and _contains(node.CurrentBoundingRectangle, x, y):
             provider = _pattern(node, lib, "Scroll")
