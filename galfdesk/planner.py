@@ -427,6 +427,29 @@ _ONE_SHOT_KEYS = frozenset(
 REPEATABLE = frozenset(("click_control", "press", "key_sequence", "focus_window"))
 
 
+def _submit_review(turn, name, args, cmd):
+    """A pause before submitting a web form, like a review before sending: once per view,
+    name the boxes still unticked on the page. Ticking what the task asked for, or confirming
+    with again=true, lets the submit through."""
+    if name not in ("click_control", "click_point") or cmd.get("again") is True:
+        return None
+    if not _one_shot_step(turn, name, args):
+        return None
+    unticked = [
+        str(e.get("label") or e.get("name") or "")[:24]
+        for e in turn.elements.values()
+        if e.get("role") == "checkbox" and e.get("checked") is False and e.get("in_document")
+    ]
+    view = _view_key(turn)
+    if not unticked or getattr(turn, "_submit_reviewed", None) == view:
+        return None
+    turn._submit_reviewed = view
+    return (
+        "提交前核对：页面上还有未勾选的复选框：" + "、".join(unticked[:6]) + "。"
+        "任务要求勾选的先勾选再提交；确认都不需要勾选时，带 again=true 再次提交。"
+    )
+
+
 def _one_shot_step(turn, name, args):
     """Submitting, sending, deleting, paying, saving or confirming: never re-sent, by any
     route, while its effect is unknown."""
@@ -1432,6 +1455,9 @@ class Planner:
                         "目标尚未完成。请选用不同的可见控件或应用专用工具，无法安全继续时说明具体原因。"
                     )
                     continue
+            if model_led and (review := _submit_review(turn, name, args, cmd)):
+                records.append(review)
+                continue
             started = time.perf_counter()
             last_read = None
             if name in REPEATABLE:

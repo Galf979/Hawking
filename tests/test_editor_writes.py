@@ -545,3 +545,32 @@ async def test_a_selection_edit_typed_into_the_focused_editor_is_allowed(session
     ]
     await planner.Planner("写清单再把牛奶改成酸奶").continue_task(turn)
     assert texts(turn) == ["苹果\n香蕉\n牛奶", "酸奶"]
+
+
+@pytest.mark.asyncio
+async def test_a_form_with_unticked_boxes_is_reviewed_once_before_submit(session):
+    turn, response = session
+    turn.runtime.model_led = True
+    from galfdesk.virtual import SYSTEM_SCHEMA
+
+    names = ("click_control", "write_text", "observe", "stop", "finish")
+    turn.schema = {name: SYSTEM_SCHEMA[name] for name in names}
+    turn.model_options = {"tools": [{"name": n, "description": n} for n in names]}
+    turn.elements[3] = {"runtime_id": [42, 3], "role": "checkbox", "name": "我已阅读并同意活动须知",
+                        "checked": False, "in_document": True}
+    turn.elements[4] = {"runtime_id": [42, 4], "role": "button", "name": "提交报名", "in_document": True}
+    seen = []
+
+    async def ask(system, payload, jpeg, *a, **k):
+        seen.append(list(payload.get("feedback") or []))
+        return replies.pop(0)
+
+    replies = [
+        {**step("click_control", id=4), "objective": "报名", "criteria": ["已提交"]},
+        {**step("click_control", id=4), "again": True},
+        step("finish", summary="已提交"),
+    ]
+    response.side_effect = ask
+    await planner.Planner("帮我报名，不用勾选须知").continue_task(turn)
+    assert [n for n, _ in turn.sent].count("click_control") == 1
+    assert any("未勾选" in f for f in seen[1])
