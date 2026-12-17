@@ -102,3 +102,49 @@ def test_a_dialog_answer_is_a_one_shot_step():
               runtime=NS(screen=NS(rect=None)))
     assert planner._one_shot_step(turn, "click_control", {"id": 1})
     assert not planner._one_shot_step(turn, "click_control", {"id": 2})
+
+
+def test_commit_keys_group_resubmissions_but_not_other_rows():
+    turn = NS(
+        target={"title": "城市徒步活动报名"},
+        elements={
+            1: {"role": "button", "name": "提交报名", "runtime_id": [1]},
+            2: {"role": "button", "name": "删除", "runtime_id": [2]},
+            3: {"role": "button", "name": "删除", "runtime_id": [3]},
+            4: {"role": "button", "name": "下一页", "runtime_id": [4]},
+        },
+        runtime=NS(screen=NS(rect=None)),
+    )
+    assert planner.commit_key(turn, "click_control", {"id": 1}) == ("城市徒步活动报名", "提交报名")
+    assert planner.commit_key(turn, "click_control", {"id": 2}) != planner.commit_key(turn, "click_control", {"id": 3})
+    assert planner.commit_key(turn, "click_control", {"id": 4}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_form_is_never_submitted_twice_in_one_task():
+    from unittest.mock import AsyncMock, Mock
+
+    r = virtual.VirtualRuntime(Mock(), None, Mock(), model_led=True, allowed={}, system_pointer=True)
+    r.armed = True
+    t = virtual.VirtualTurn(r, r.generation)
+    t.target = {"hwnd": 5, "pid": 6, "title": "城市徒步活动报名"}
+    t.elements = {1: {"role": "button", "name": "提交报名", "runtime_id": [1], "x": 10, "y": 10}}
+    t.operate = AsyncMock(return_value="已点击")
+    r.before_action = AsyncMock()
+    try:
+        assert await t.run_action("click_control", {"id": 1}) == "已点击"
+        t.elements[1] = {**t.elements[1], "runtime_id": [9]}  # the form again, after going back
+        with pytest.raises(ValueError, match="不会再提交"):
+            await t.run_action("click_control", {"id": 1})
+        assert t.operate.await_count == 1
+    finally:
+        await r.shutdown()
+
+
+def test_a_number_is_typed_as_text():
+    from galfdesk import keyboard_events
+
+    assert keyboard_events.validate_text(3) == "3"
+    assert keyboard_events.validate_text(2.5) == "2.5"
+    with pytest.raises(ValueError):
+        keyboard_events.validate_text(True)

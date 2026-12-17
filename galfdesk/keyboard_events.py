@@ -167,6 +167,8 @@ def validate_sequence(keys: str) -> tuple[str, ...]:
 
 
 def validate_text(text: str) -> str:
+    if type(text) in (int, float):
+        text = str(text) if type(text) is int else format(text, ".15g")  # "3", not a refusal
     if not isinstance(text, str):
         raise ValueError("输入内容必须是文本")
     text = text.replace("\r\n", "\n").replace("\r", "\n")

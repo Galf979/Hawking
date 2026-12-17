@@ -463,6 +463,34 @@ def _one_shot_step(turn, name, args):
         return bool(_ONE_SHOT_KEYS.intersection(str(args.get("keys", "")).lower().split()))
     if name not in ("click_control", "click_point"):
         return False
+    label = " ".join(str((_click_target(turn, name, args) or {}).get(k) or "") for k in ("name", "label"))
+    return bool(_ONE_SHOT.search(label) or _DIALOG_ANSWER.match(label.strip()))
+
+
+# Committing a form or a payment, sending or publishing: done once per page in a task.
+_SUBMIT = re.compile(
+    r"提交|报名|下单|支付|付款|购买|结算|发送|发出|发布|上传|转账"
+    r"|\b(?:submit|send|pay|buy|order|checkout|publish|upload)\b",
+    re.I,
+)
+
+
+def commit_key(turn, name, args):
+    """What a successful click commits, if it is a one-shot control: submits by page and
+    label (a resubmission after going back is the same commit), other one-shots (delete,
+    confirm, a dialog answer) by page, label and the control's own identity."""
+    if name not in ("click_control", "click_point") or not _one_shot_step(turn, name, args):
+        return None
+    node = _click_target(turn, name, args) or {}
+    label = " ".join(str(node.get(k) or "") for k in ("name", "label")).strip()
+    page = str((getattr(turn, "target", None) or {}).get("title", ""))
+    if _SUBMIT.search(label):
+        return (page, label)
+    return (page, label, tuple(node.get("runtime_id") or ()))
+
+
+def _click_target(turn, name, args):
+    """The observed control a click lands on: by id, or the nearest one to a point."""
     node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
     if node is None and name == "click_point" and all(type(args.get(k)) is int for k in ("x", "y")):
         from .desktop_screen import point
@@ -479,8 +507,7 @@ def _one_shot_step(turn, name, args):
                 if isinstance(e.get("x"), int) and abs(e["x"] - x) <= 40 and abs(e["y"] - y) <= 24
             ]
             node = min(near, key=lambda row: row[0])[1] if near else None
-    label = " ".join(str((node or {}).get(k) or "") for k in ("name", "label"))
-    return bool(_ONE_SHOT.search(label) or _DIALOG_ANSWER.match(label.strip()))
+    return node
 
 
 _TOGGLE = re.compile(r"展开|收起|折叠|播放|暂停|开关|勾选|全选|显示|隐藏|静音|\b(?:expand|collapse|play|pause|toggle|mute|show|hide)\b", re.I)

@@ -370,6 +370,7 @@ class VirtualTurn(DesktopTurn):
         self.advisor = Advisor()
         self.enhance_query = False
         self.uncertain = set()
+        self.commits = set()  # one-shot clicks (submit, send, delete) already done this task
         self.unverified = set()
         self.window_receipt = None
         self.presentation_pending = False
@@ -1506,10 +1507,23 @@ class VirtualTurn(DesktopTurn):
                 "scroll": "正在滚动",
             }.get(name, "正在执行"),
         )
+        commit = None
+        if self.runtime.model_led and name in ("click_control", "click_point"):
+            from .planner import commit_key
+
+            commit = commit_key(self, name, a)
+            if commit and commit in self.commits:
+                # Both the planner and the realtime model reach here: a form sent once is
+                # never sent again in the same task (e.g. after navigating back to it).
+                raise ValueError(
+                    f"本轮已经执行过“{commit[1][:20]}”，不会再提交或确认一次。需要再做一次时请先向用户确认。"
+                )
         try:
             async with asyncio.timeout(timeout):
                 self.action_revision = self.speech_revision
                 message = await self.operate(name, a)
+                if commit:
+                    self.commits.add(commit)
                 self.effect_at = time.perf_counter()
                 if self.pipeline and not self.qwen_only:
                     self.receipt_only = self.pipeline.light_observation(name)
