@@ -197,6 +197,9 @@ def excel_values(path, cells):
         book = win32com.client.GetObject(str(path))
         sheet = book.Worksheets(1)
         return {c: sheet.Range(c).Value for c in cells}
+    except (AttributeError, pythoncom.com_error) as exc:
+        # Excel refuses automation while a cell is being edited or a modal dialog is open.
+        raise RuntimeError("Excel 忙：单元格仍在编辑或有对话框未关闭") from exc
     finally:
         pythoncom.CoUninitialize()
 

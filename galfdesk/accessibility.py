@@ -247,8 +247,18 @@ def _element_pids(element):
     return _app_pids(hwnd, element.CachedProcessId)
 
 
-def _walk(root, kinds, *, point=None, masked=None):
-    """Iterate the explicitly selected HWND's cached subtree, retaining each ancestor path."""
+_REACHABLE = {
+    "Button", "Hyperlink", "Edit", "ComboBox", "CheckBox", "RadioButton", "ListItem",
+    "MenuItem", "TabItem", "Spinner",
+}
+
+
+def _walk(root, kinds, *, point=None, masked=None, offscreen=None):
+    """Iterate the explicitly selected HWND's cached subtree, retaining each ancestor path.
+
+    With an `offscreen` list (observation only), interactive page controls scrolled out of
+    the viewport are collected there instead of being dropped, so a step can name them.
+    """
     stack = [(root, ())]
     pids = _element_pids(root)
     budget = _MAX_NODES
@@ -259,6 +269,18 @@ def _walk(root, kinds, *, point=None, masked=None):
         if node.CachedIsOffscreen:
             if not parents and (masked is not None or point is not None):
                 raise _Rejected(_RECHECK)
+            if (
+                offscreen is not None
+                and point is None
+                and masked is None
+                and any(role == "Document" for _, role in parents)
+                and _kind(node, kinds) in _REACHABLE
+                and node.CachedIsEnabled
+                and not node.CachedIsPassword
+                and node.CachedProcessId in pids
+                and not _SENSITIVE.search(node.CachedClassName or "")
+            ):
+                offscreen.append((*parents, (node, _kind(node, kinds))))
             continue
         # Chromium's disabled GPU composition plane covers the whole client area
         # but is a sibling of the document, never its interaction target.
@@ -399,7 +421,8 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
     root, kinds = tree if tree is not None else _snapshot(api, library, hwnd)
     candidates = []
     targets = []
-    for order, path in enumerate(_walk(root, kinds)):
+    hidden = []
+    for order, path in enumerate(_walk(root, kinds, offscreen=hidden)):
         node, role = path[-1]
         if role not in (*_LABELED, *_INPUTS, "Text", "Canvas", "Custom", "Pane", "DataItem"):
             continue
@@ -474,7 +497,48 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
         seen.add((x, y))
         if len(result) >= limit:
             break
+    result.extend(_offscreen_hints(hidden, library, rect, max(0, min(_OFFSCREEN, limit - len(result)))))
     return result
+
+
+_OFFSCREEN = 24
+
+
+def _offscreen_hints(paths, library, rect, limit):
+    """Page controls outside the viewport, with their unclipped centers. A step that names
+    one scrolls it into view first (screen_input._into_view) and re-checks its identity."""
+    out = []
+    top = rect[1]
+    for path in paths:
+        if len(out) >= limit:
+            break
+        node, role = path[-1]
+        try:
+            name = _INPUTS.get(role) or _label(node)
+        except _UI_ERROR:
+            continue
+        identity = _runtime_id(node, library)
+        if not name or not identity:
+            continue
+        box = node.CachedBoundingRectangle
+        hint = {
+            "role": role.lower(),
+            "name": name,
+            "x": (box.left + box.right) // 2,
+            "y": (box.top + box.bottom) // 2,
+            "in_document": True,
+            "runtime_id": identity,
+            "offscreen": "above" if box.bottom <= top else "below",
+        }
+        if role in _LABELLED_FIELDS:
+            try:
+                label = _label(node)
+            except _UI_ERROR:
+                label = ""
+            if label and label != name and len(label) <= 48 and not _PRIVATE_LABEL.search(label):
+                hint["label"] = label
+        out.append(hint)
+    return out
 
 
 def _multiline(node, box):
