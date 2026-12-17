@@ -834,6 +834,13 @@ class VirtualTurn(DesktopTurn):
                     }
             if receipt_only:
                 view["receipt_only"] = True
+            if self.target and not receipt_only:
+                try:
+                    focus = await r.ui_query(accessibility.focused_field, self.target["hwnd"])
+                except (ValueError, OSError, *accessibility._UI_ERROR):
+                    focus = None  # e.g. Excel refuses automation while a cell is edited
+                if focus:
+                    view["focus"] = focus
             if self.target and self.rectangle and not receipt_only and page_pen.observe:
                 if canvas := await page_pen.observe(self):
                     view["canvas"] = canvas

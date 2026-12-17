@@ -677,6 +677,41 @@ def _control_box(api, lib, hwnd, identity, scroll):
     return box.left, box.top, box.right, box.bottom
 
 
+def focused_field(hwnd: int):
+    """Where typing would land now: the focused text field of this window, if any.
+
+    Only its role and its parent's role, never its name or contents. Lets a step type into
+    an in-place editor (Explorer rename box, a cell being edited) that the control list misses.
+    """
+    return _query(_focused_field, hwnd)
+
+
+def _focused_field(api, lib, hwnd):
+    node = api.GetFocusedElement()
+    if not node or node.CurrentIsPassword or not node.CurrentIsEnabled:
+        return None
+    root = api.ElementFromHandle(hwnd)
+    if not root or node.CurrentProcessId not in _app_pids(hwnd, root.CurrentProcessId):
+        return None
+    names = {getattr(lib, "UIA_" + n + "ControlTypeId"): n for n in _TYPES}
+    role = names.get(node.CurrentControlType, "")
+    if role not in ("Edit", "Document", "ComboBox") or _SENSITIVE.search(node.CurrentClassName or ""):
+        return None
+    walker = api.RawViewWalker
+    parent = walker.GetParentElement(node)
+    cursor, inside = parent, False
+    for _ in range(_MAX_DEPTH):
+        if not cursor:
+            break
+        if api.CompareElements(cursor, root):
+            inside = True
+            break
+        cursor = walker.GetParentElement(cursor)
+    if not inside:
+        return None
+    return {"role": role.lower(), "parent": names.get(parent.CurrentControlType, "").lower() if parent else ""}
+
+
 def toggle_control(hwnd: int, hint: dict) -> bool:
     """Tick/untick an observed checkbox or select a radio button through UI Automation.
 
