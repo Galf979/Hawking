@@ -227,7 +227,12 @@ async def run_one(scenario, args):
 
             link = Duplex(runtime, load_key(), notice)
             connection = asyncio.create_task(link.run(_pcm_source(synthesize(spoken))))
-            await asyncio.wait_for(link.ready.wait(), 15)
+            try:
+                await asyncio.wait_for(link.ready.wait(), 15)
+            except TimeoutError:
+                record["infra"] = "语音服务连接未就绪"  # the service, not the agent: rerun
+                record["ok"] = None
+                return record
             t0 = time.perf_counter()
             async with asyncio.timeout(45):
                 while not runtime.task:
@@ -329,6 +334,9 @@ async def main_async(args):
                 if args.pointer == "system" and not args.setup_only:
                     await wait_idle(args.idle)
                 record = await run_one(SCENARIOS[name], args)
+                if record.get("infra") and _attempt < 2:
+                    print(f"RETRY {name:18} {record['infra']}，重试", flush=True)
+                    continue
                 if not record.get("yielded") or record.get("ok") is not None:
                     break
                 print(f"YIELD {name:18} 检测到你的操作，已停止，空闲后重试", flush=True)
@@ -336,7 +344,7 @@ async def main_async(args):
             rows.append(record)
             with (RESULTS / "runs.jsonl").open("a", encoding="utf-8") as fp:
                 fp.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-            status = {True: "PASS", False: "FAIL", None: "SKIP" if record.get("yielded") else "SETUP"}[
+            status = {True: "PASS", False: "FAIL", None: "SKIP" if record.get("yielded") or record.get("infra") else "SETUP"}[
                 record.get("ok")
             ]
             print(
