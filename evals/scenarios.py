@@ -238,6 +238,7 @@ def setup_calc_to_note(ctx):
 def check_calc_to_note(ctx):
     text = ctx.site.state.snapshot()["note"]
     norm = text.replace(" ", "").replace("x", "×").replace("X", "×").replace("*", "×")
+    norm = norm.replace("乘以", "×").replace("乘", "×").replace("等于", "=")  # as spoken aloud
     return "37×24=888" in norm, f"记事本内容 {text!r}"
 
 

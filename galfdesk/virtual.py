@@ -922,9 +922,16 @@ class VirtualTurn(DesktopTurn):
                     "name": e["name"][:72],
                     **({"label": e["label"][:48]} if e.get("label") else {}),
                     "parent": e.get("parent", ""),
-                    **({"region": "网页正文"} if e.get("in_document") else {}),
-                    **({"region": "弹出菜单"} if e.get("popup") else {}),
-                    **({k: e[k] for k in ("selected", "checked", "focused", "offscreen", "nearby", "public_target") if k in e}),
+                    **(
+                        {"region": "网页正文"}
+                        if e.get("in_document")
+                        else {"region": "弹出菜单"}
+                        if e.get("popup")
+                        else {"region": "浏览器工具栏"}  # address bar, tabs: not the page
+                        if vis.in_web
+                        else {}
+                    ),
+                    **({k: e[k] for k in ("selected", "checked", "focused", "multiline", "offscreen", "nearby", "public_target") if k in e}),
                     "xy": normal(vis.rect, e["x"], e["y"]),
                 }
                 for i, e in self.elements.items()
