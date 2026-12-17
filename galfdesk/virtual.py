@@ -928,8 +928,11 @@ class VirtualTurn(DesktopTurn):
                 view["receipt_only"] = True
             if self.target and not receipt_only:
                 try:
-                    focus = await r.ui_query(accessibility.focused_field, self.target["hwnd"])
-                except (ValueError, OSError, *accessibility._UI_ERROR):
+                    # Bounded: the inspector thread may still be waiting on a busy application.
+                    focus = await asyncio.wait_for(
+                        r.ui_query(accessibility.focused_field, self.target["hwnd"]), 0.8
+                    )
+                except (TimeoutError, ValueError, OSError, *accessibility._UI_ERROR):
                     focus = None  # e.g. Excel refuses automation while a cell is edited
                 self.focus_rid = None
                 if focus:

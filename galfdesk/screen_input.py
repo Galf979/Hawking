@@ -913,6 +913,16 @@ def _grid_cell(api, lib, win):
     )
 
 
+def _responsive(hwnd):
+    """The window's thread answers a no-op message within 250 ms (it is not hung or busy)."""
+    result = ctypes.c_size_t()
+    return bool(
+        ctypes.windll.user32.SendMessageTimeoutW(
+            wintypes.HWND(hwnd), 0, 0, 0, 0x0002 | 0x0020, 250, ctypes.byref(result)
+        )
+    )  # WM_NULL, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT
+
+
 # Formulas that reach outside the workbook: web requests, external files, DDE, macros.
 _RISKY_FORMULA = re.compile(
     r"WEBSERVICE|FILTERXML|HYPERLINK|IMPORT\w*|\bCALL\b|REGISTER|EXEC|RTD|\||\[|https?:|\\\\",
@@ -937,10 +947,12 @@ def _grid_text(win, text, device, check):
     for done, row in enumerate(rows):
         # Queued keystrokes may still be committing the previous row; wait for a cell focus.
         # A busy spreadsheet refuses UI Automation for a moment: that is "not yet", not an error.
-        for _ in range(25):
+        # The wait is bounded in time; a hung application is never queried at all.
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline:
             check()
             try:
-                if accessibility._query(_grid_cell, win):
+                if _responsive(win["hwnd"]) and accessibility._query(_grid_cell, win):
                     break
             except (accessibility.comtypes.COMError, OSError):
                 pass

@@ -351,6 +351,7 @@ def _grid(monkeypatch, cells_ok=True):
     keys = []
     device = NS(press=lambda k: keys.append(("press", k)), type_text=lambda t: keys.append(("type", t)))
     monkeypatch.setattr(screen_input.accessibility, "_query", lambda fn, *a: cells_ok)
+    monkeypatch.setattr(screen_input, "_responsive", lambda hwnd: True)
     return screen_input, device, keys
 
 
