@@ -236,7 +236,11 @@ def dispatch_chords(turn, win, args, device, check, focus, editor):
             if issued and (not token or token != previous):
                 raise ValueError("原控件焦点已变化，停止剩余按键")
             if chord in _CLIP:
-                if action == "paste":
+                # The user's own clipboard only ever goes into a verified text field. Content
+                # this turn cut or copied itself (files in a folder view, cells) may be pasted
+                # wherever the verified window's focus is, e.g. Explorer's item list.
+                own = stamp is not None and getattr(turn, "_copied_stamp", None) == stamp
+                if action == "paste" and not own:
                     target, _ = editor(win)
                     if target != token:
                         raise ValueError("焦点已经切换，未粘贴")

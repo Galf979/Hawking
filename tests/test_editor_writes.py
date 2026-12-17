@@ -397,3 +397,30 @@ def test_equals_key_types_the_equal_sign():
 
 def test_add_to_cart_is_one_shot():
     assert planner._ONE_SHOT.search("加入购物车 运动 无线耳机 S1")
+
+
+def _paste(monkeypatch, copied):
+    from galfdesk import keyboard_events
+
+    monkeypatch.setattr(keyboard_events, "clipboard_sequence", lambda: 77)
+    turn = NS(text="把文件移到归档里", speech_additions=(), _copy_attempted=True, _copied_stamp=copied,
+              runtime=NS(screen=NS(in_web=False)))
+    pressed = []
+    device = NS(press=pressed.append)
+
+    def editor(win):
+        raise ValueError("未确认普通可编辑输入框")
+
+    keyboard_events.dispatch_chords(
+        turn, {"hwnd": 1}, {"keys": "ctrl+v", "_clip_stamp": 77}, device, lambda: None, lambda w: "list", editor
+    )
+    return pressed
+
+
+def test_own_cut_may_be_pasted_into_a_folder_view(monkeypatch):
+    assert _paste(monkeypatch, copied=77) == ["ctrl+v"]
+
+
+def test_user_clipboard_still_needs_a_text_field(monkeypatch):
+    with pytest.raises(ValueError):
+        _paste(monkeypatch, copied=None)
