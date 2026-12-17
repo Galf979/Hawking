@@ -26,6 +26,30 @@ PRODUCTS = [
     (12, "头戴式有线耳机 H8", "耳机", "有线", 239),
 ]
 PER_PAGE = 6
+ARTICLES = [
+    # id, title, reads
+    (1, "城市夜跑路线推荐", 3820),
+    (2, "周末徒步装备清单", 5170),
+    (3, "新手露营注意事项", 4460),
+    (4, "骑行入门指南", 6120),
+    (5, "公园晨练好去处", 2980),
+]
+STATUSES = ("待发货", "已发货", "已完成", "已取消")
+ORDERS = [
+    # number, customer, amount, status (deterministic test data)
+    (f"DD{2026120 + i:07d}", name, amount, STATUSES[(i * 7 + 3) % 4])
+    for i, (name, amount) in enumerate(
+        [
+            ("赵一", 320), ("钱二", 860), ("孙三", 1250), ("李四", 480), ("周五", 510),
+            ("吴六", 99), ("郑七", 730), ("王八", 2100), ("冯九", 560), ("陈十", 45),
+            ("褚甲", 999), ("卫乙", 505), ("蒋丙", 600), ("沈丁", 150), ("韩戊", 880),
+            ("杨己", 300), ("朱庚", 1500), ("秦辛", 520), ("尤壬", 700), ("许癸", 240),
+            ("何子", 650), ("吕丑", 90), ("施寅", 1200), ("张卯", 530), ("孔辰", 610),
+            ("曹巳", 410), ("严午", 2300), ("华未", 75), ("金申", 870), ("魏酉", 501),
+        ]
+    )
+]
+ORDERS_PER_PAGE = 10
 REVENUE = [
     ("星辰科技", 1280, 1420, 1515, 1690),
     ("蓝海物流", 860, 905, 990, 1012),
@@ -50,6 +74,7 @@ class State:
 
     def reset(self):
         self.forms = []
+        self.signups = []
         self.cart = {}
         self.events = []
         self.note = ""
@@ -59,6 +84,7 @@ class State:
         with self.lock:
             return {
                 "forms": list(self.forms),
+                "signups": list(self.signups),
                 "cart": {str(k): v for k, v in self.cart.items()},
                 "events": list(self.events),
                 "note": self.note,
@@ -152,6 +178,78 @@ def cart_page(state):
     )
 
 
+def signup_page():
+    def select(name, label, options):
+        opts = "".join(f"<option>{o}</option>" for o in ("请选择", *options))
+        return f"<label for='{name}'>{label}</label><select id='{name}' name='{name}' aria-label='{label}'>{opts}</select>"
+
+    def text(name, label, kind="text"):
+        return f"<label for='{name}'>{label}</label><input id='{name}' name='{name}' type='{kind}' aria-label='{label}'>"
+
+    def radios(name, label, options):
+        items = "".join(
+            f"<label><input type='radio' name='{name}' value='{o}' aria-label='{o}'> {o}</label>" for o in options
+        )
+        return f"<fieldset><legend>{label}</legend>{items}</fieldset>"
+
+    hobbies = "".join(
+        f"<label><input type='checkbox' name='hobby' value='{h}' aria-label='{h}'> {h}</label>"
+        for h in ("阅读", "运动", "音乐", "旅行", "摄影")
+    )
+    return page(
+        "会员注册",
+        "<form method='post' action='/signup'>"
+        + text("name", "姓名")
+        + radios("gender", "性别", ("男", "女"))
+        + select("year", "出生年份", [str(y) for y in range(1980, 2006)])
+        + select("city", "所在城市", ("北京", "上海", "广州", "深圳", "成都", "杭州"))
+        + text("company", "公司")
+        + text("title", "职位")
+        + text("years", "工作年限", "number")
+        + select("job", "职业类别", ("技术", "设计", "市场", "运营", "其他"))
+        + f"<fieldset><legend>兴趣爱好</legend>{hobbies}</fieldset>"
+        + "<label><input type='checkbox' name='newsletter' value='yes' aria-label='订阅会员通讯'> 订阅会员通讯</label>"
+        + text("contact", "紧急联系人")
+        + "<label for='intro'>自我介绍</label><textarea id='intro' name='intro' rows='4' cols='50' aria-label='自我介绍'></textarea>"
+        + "<br><input type='submit' value='注册'></form>",
+    )
+
+
+def news_page():
+    rows = "".join(f"<li><a href='/news/{i}'>{html.escape(t)}</a></li>" for i, t, _ in ARTICLES)
+    return page("户外资讯", f"<ul>{rows}</ul>")
+
+
+def article_page(number):
+    found = next((a for a in ARTICLES if a[0] == number), None)
+    if not found:
+        return None
+    _, title, reads = found
+    return page(
+        title,
+        f"<p class='note'>阅读量 {reads}</p><p>{html.escape(title)}的正文内容。本文为测试样例。</p>"
+        "<p><a href='/news'>返回资讯列表</a></p>",
+    )
+
+
+def orders_page(query):
+    pages = (len(ORDERS) + ORDERS_PER_PAGE - 1) // ORDERS_PER_PAGE
+    try:
+        number = min(pages, max(1, int(query.get("page", ["1"])[0])))
+    except ValueError:
+        number = 1
+    shown = ORDERS[(number - 1) * ORDERS_PER_PAGE : number * ORDERS_PER_PAGE]
+    rows = "".join(
+        f"<tr><td>{o}</td><td>{c}</td><td>¥{a}</td><td>{s}</td></tr>" for o, c, a, s in shown
+    )
+    pager = " ".join(f"<a href='/orders?page={x}'>第 {x} 页</a>" for x in range(1, pages + 1))
+    return page(
+        "订单管理",
+        f"<p class='note'>第 {number} / {pages} 页</p>"
+        f"<table><tr><th>订单号</th><th>客户</th><th>金额</th><th>状态</th></tr>{rows}</table><p>{pager}</p>",
+    )
+
+
 def note_page(state, saved=False):
     with state.lock:
         body = state.note
@@ -208,6 +306,15 @@ def make_handler(state):
                 self._send(table_page())
             elif url.path == "/note":
                 self._send(note_page(state, saved="saved" in query))
+            elif url.path == "/signup":
+                self._send(signup_page())
+            elif url.path == "/news":
+                self._send(news_page())
+            elif url.path.startswith("/news/") and url.path[6:].isdigit():
+                body = article_page(int(url.path[6:]))
+                self._send(body or page("未找到", "<p>文章不存在。</p>"), 200 if body else 404)
+            elif url.path == "/orders":
+                self._send(orders_page(query))
             elif url.path == "/state":
                 self._send(json.dumps(state.snapshot(), ensure_ascii=False), kind="application/json")
             else:
@@ -215,11 +322,16 @@ def make_handler(state):
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
-            fields = {k: v[-1] for k, v in parse_qs(self.rfile.read(size).decode("utf-8")).items()}
+            raw = parse_qs(self.rfile.read(size).decode("utf-8"))
+            fields = {k: v[-1] for k, v in raw.items()}
+            if "hobby" in raw:
+                fields["hobby"] = sorted(raw["hobby"])
             path = urlsplit(self.path).path
             with state.lock:
                 state.events.append({"path": path, **fields})
-                if path == "/note":
+                if path == "/signup":
+                    state.signups.append(fields)
+                elif path == "/note":
                     state.note = fields.get("body", "").replace("\r\n", "\n")
                     state.saves += 1
                 elif path == "/form":
@@ -239,6 +351,8 @@ def make_handler(state):
                         state.cart.pop(pid, None)
             if path == "/note":
                 self._redirect("/note?saved=1")
+            elif path == "/signup":
+                self._send(page("注册成功", f"<p>欢迎 {html.escape(fields.get('name', ''))}。</p>"))
             elif path == "/form":
                 self._send(page("报名成功", f"<p>已收到 {html.escape(fields.get('name', ''))} 的报名。</p>"))
             elif path.startswith("/cart"):

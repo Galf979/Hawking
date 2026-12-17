@@ -816,29 +816,33 @@ def _grid_cell(api, lib, win):
 def _grid_text(win, text, device, check):
     """Enter a block into a spreadsheet: values typed, Tab between columns, Enter after a row.
 
-    Every keystroke group re-checks that the focus is still a cell of the same window.
-    Tab and Enter here only move between cells; this path is never used for forms.
+    Each row starts only after re-checking that the focus is a cell of the same window.
+    Inside a row Excel is in cell-edit mode and refuses UI Automation calls, so the row
+    relies on the foreground/identity checks of `check`. Tab and Enter only move between
+    cells here; this path is never used for forms.
     """
-
-    def guard():
-        check()
-        if not accessibility._query(_grid_cell, win):
-            raise InterruptedError("焦点已离开表格单元格，后续输入已停止")
-
     rows = text.split("\n")
     if rows and rows[-1] == "":
         rows.pop()
     for row in rows:
+        # Queued keystrokes may still be committing the previous row; wait for a cell focus.
+        for _ in range(10):
+            check()
+            if accessibility._query(_grid_cell, win):
+                break
+            time.sleep(0.06)
+        else:
+            raise InterruptedError("焦点已离开表格单元格，后续输入已停止")
         for column, value in enumerate(row.split("\t")):
             if column:
-                guard()
+                check()
                 device.press("tab")
             for index in range(0, len(value), 32):
-                guard()
+                check()
                 device.type_text(value[index : index + 32])
-        guard()
+        check()
         device.press("enter")
-        time.sleep(0.03)
+        time.sleep(0.05)
     return False  # cells were committed; the observation shows the result
 
 

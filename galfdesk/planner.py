@@ -305,6 +305,10 @@ def _split_batch(turn, cmd):
     press keys. Returns the first step; the rest wait in a queue bound to the current page
     and to each control's runtime identity."""
     actions = cmd.get("actions")
+    if actions is None and cmd.get("name") in ("actions", "batch"):
+        # Variants seen in replies: {"name":"actions","arguments":{"actions":[...]}} or a list.
+        inner = cmd.get("arguments")
+        actions = inner.get("actions") if isinstance(inner, dict) else inner
     if not isinstance(actions, list) or not actions:
         return cmd, []
     steps = [a for a in actions[:_BATCH] if isinstance(a, dict) and isinstance(a.get("name"), str)]

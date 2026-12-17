@@ -368,3 +368,20 @@ def test_spreadsheet_block_stops_when_focus_leaves_the_grid(monkeypatch):
     with pytest.raises(InterruptedError):
         screen_input._grid_text({"hwnd": 1}, "甲\t1", device, lambda: None)
     assert keys == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "shape",
+    [
+        lambda steps: {"name": "actions", "arguments": {"actions": steps}},
+        lambda steps: {"name": "actions", "arguments": steps},
+    ],
+)
+async def test_batch_variants_are_understood(session, shape):
+    turn, response = session
+    _form(turn)
+    steps = [step("write_text", id=2, text="王小明"), step("write_text", id=5, text="3")]
+    response.side_effect = [shape(steps), step("finish", summary="已填写")]
+    await planner.Planner("填表").continue_task(turn)
+    assert [n for n, _ in turn.sent] == ["write_text", "write_text", "finish"]

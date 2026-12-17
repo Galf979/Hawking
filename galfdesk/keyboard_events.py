@@ -102,7 +102,7 @@ CLIPBOARD = function(
 )
 SYSTEM_EXTRAS = (KEY_SEQUENCE, CLIPBOARD)
 MAX_TEXT = 2000
-MAX_CHORDS = 10
+MAX_CHORDS = 24  # a number like 1250.75 alone is seven chords
 _MODS = ("ctrl", "alt", "shift")
 _ALIASES = {
     "control": "ctrl",
@@ -154,7 +154,7 @@ def validate_sequence(keys: str) -> tuple[str, ...]:
         raise ValueError("按键序列必须是单行字符串")
     words = re.sub(r" *\+ *", "+", keys.strip()).split()
     if not 1 <= len(words) <= MAX_CHORDS:
-        raise ValueError("按键序列限 1 到 10 组")
+        raise ValueError(f"按键序列限 1 到 {MAX_CHORDS} 组，可拆成多次")
     chords = tuple(normalize_chord(k) for k in words)
     if any(k not in SYSTEM_KEYS for k in chords):
         raise ValueError("该按键不在当前工具范围内")

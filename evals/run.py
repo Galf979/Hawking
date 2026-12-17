@@ -182,6 +182,7 @@ async def run_one(scenario, args):
         record["timing"] = _timing(turn)
         if evidence:
             record["voice"] = {k: v for k, v in evidence.items() if isinstance(v, (int, float))}
+        ctx.data["summary"] = str(last.get("summary") or last.get("text") or "")
         await asyncio.sleep(0.6)  # let the target app flush (file writes, page loads)
         ok, detail = await asyncio.to_thread(scenario.check, ctx)
         record["ok"] = bool(ok)

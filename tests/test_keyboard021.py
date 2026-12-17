@@ -106,7 +106,7 @@ def test_all_shortcuts_are_native_and_bounded():
         "enter enter",
         "home\ndown",
         "home\tdown",
-        "down " * 11,
+        "down " * (kb.MAX_CHORDS + 1),
         "",
         None,
         1234,

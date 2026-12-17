@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import desktop
-from .site import PRODUCTS, REVENUE, Site
+from .site import ARTICLES, ORDERS, PRODUCTS, REVENUE, Site
 
 # Physical pixels on the second display (0,1440)-(2560,3040) at 125%, away from the user's work.
 PRIMARY = (60, 1480, 1900, 1480)
@@ -132,12 +132,14 @@ def open_explorer(ctx, folder, rect=PRIMARY):
     return hwnd
 
 
-def open_excel(ctx, filename, rect=PRIMARY):
+def open_excel(ctx, filename, rect=PRIMARY, rows=()):
     import xlsxwriter
 
     path = ctx.work / filename
     book = xlsxwriter.Workbook(str(path))
-    book.add_worksheet("Sheet1")
+    sheet = book.add_worksheet("Sheet1")
+    for r, row in enumerate(rows):
+        sheet.write_row(r, 0, row)
     book.close()
     stem = path.stem
     hwnd, pid, _ = desktop.launch(
@@ -323,6 +325,78 @@ def check_web_to_excel(ctx):
     return ok, f"A列 {names} B列 {numbers} B5 {avg}"
 
 
+def setup_long_signup(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/signup", "会员注册")
+
+
+def check_long_signup(ctx):
+    rows = ctx.site.state.snapshot()["signups"]
+    want = {
+        "name": "李华", "gender": "女", "year": "1995", "city": "杭州", "company": "星海科技",
+        "title": "产品经理", "years": "6", "job": "运营", "hobby": ["旅行", "阅读"],
+        "newsletter": "yes", "contact": "李明", "intro": "喜欢户外和摄影",
+    }
+    got = rows[0] if len(rows) == 1 else {}
+    wrong = {k: got.get(k) for k, v in want.items() if (got.get(k) if not isinstance(v, str) else str(got.get(k, "")).strip()) != v}
+    return len(rows) == 1 and not wrong, f"提交 {len(rows)} 次，不符 {wrong}"
+
+
+def setup_news_reads(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/news", "户外资讯")
+
+
+def check_news_reads(ctx):
+    top = max(ARTICLES[:3], key=lambda a: a[2])
+    answer = ctx.data.get("summary", "")
+    return top[1] in answer and str(top[2]) in answer.replace(",", ""), f"回答 {answer[:120]!r}"
+
+
+SALES = [("商品", "单价", "数量")] + [
+    (f"商品{i}", price, qty)
+    for i, (price, qty) in enumerate(
+        [(12.5, 4), (30, 2), (8, 15), (99, 1), (45, 3), (6.8, 20), (120, 2), (15, 7), (60, 5), (3.5, 40)], 1
+    )
+]
+
+
+def setup_excel_formula(ctx):
+    ctx.fresh()
+    return open_excel(ctx, "销售明细.xlsx", rows=SALES)
+
+
+def check_excel_formula(ctx):
+    cells = ["D1", *[f"D{r}" for r in range(2, 13)]]
+    values = excel_values(ctx.data["excel_file"], cells)
+    want = [price * qty for _, price, qty in SALES[1:]]
+    got = []
+    for r in range(2, 12):
+        try:
+            got.append(round(float(values.get(f"D{r}")), 2))
+        except (TypeError, ValueError):
+            got.append(None)
+    try:
+        total = round(float(values.get("D12")), 2)
+    except (TypeError, ValueError):
+        total = None
+    ok = str(values.get("D1") or "").strip() == "金额" and got == [round(w, 2) for w in want] and total == round(sum(want), 2)
+    return ok, f"D1 {values.get('D1')!r} D2:D11 {got} D12 {total}"
+
+
+def setup_orders_filter(ctx):
+    ctx.fresh()
+    open_edge(ctx, "/note", "在线记事本", rect=RIGHT)
+    return open_edge(ctx, "/orders", "订单管理", rect=LEFT)
+
+
+def check_orders_filter(ctx):
+    want = sorted(o for o, _, amount, status in ORDERS if status == "待发货" and amount > 500)
+    note = ctx.site.state.snapshot()["note"]
+    got = sorted(line.strip() for line in note.splitlines() if line.strip())
+    return got == want, f"期望 {want}，记事本 {got}"
+
+
 SCENARIOS = {
     s.name: s
     for s in (
@@ -388,6 +462,45 @@ SCENARIOS = {
             check_web_to_excel,
             budget=300,
             steps_hint=12,
+        ),
+        Scenario(
+            "long_signup",
+            "长表单",
+            "在这个注册页面帮我注册会员：姓名李华，性别女，出生年份 1995，所在城市杭州，公司星海科技，职位产品经理，"
+            "工作年限 6 年，职业类别选运营，兴趣爱好勾选阅读和旅行，订阅会员通讯，紧急联系人李明，"
+            "自我介绍写“喜欢户外和摄影”，然后点注册。",
+            setup_long_signup,
+            check_long_signup,
+            budget=300,
+            steps_hint=14,
+        ),
+        Scenario(
+            "news_reads",
+            "多页阅读",
+            "看一下这个资讯页的前三篇文章，比较它们的阅读量，告诉我哪一篇阅读量最高、是多少。",
+            setup_news_reads,
+            check_news_reads,
+            budget=240,
+            steps_hint=7,
+        ),
+        Scenario(
+            "excel_formula",
+            "表格计算",
+            "在这个表格的 D 列算出每一行的金额（单价乘以数量），D1 写表头“金额”，然后在 D12 算出总金额。",
+            setup_excel_formula,
+            check_excel_formula,
+            budget=300,
+            steps_hint=6,
+        ),
+        Scenario(
+            "orders_filter",
+            "跨页筛选",
+            "在左边的订单管理里找出所有状态为“待发货”且金额大于 500 元的订单，把这些订单号写到右边的在线记事本里，"
+            "每行一个，然后点保存。",
+            setup_orders_filter,
+            check_orders_filter,
+            budget=300,
+            steps_hint=10,
         ),
     )
 }
