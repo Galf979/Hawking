@@ -184,7 +184,7 @@ def _view_key(turn):
         snapshot.get("page_title"),
         (canvas.get("shape_count"), canvas.get("assistant_batches"), getattr(turn, "ink_batches", 0)),
         tuple(
-            (n.get("role"), n.get("name"), n.get("selected"))
+            (n.get("role"), n.get("name"), n.get("selected"), n.get("checked"))
             for n in snapshot.get("controls", [])
             if isinstance(n, dict)
         ),
@@ -268,6 +268,84 @@ _ONE_SHOT = re.compile(
     r"|save|publish|upload|sign ?in|log ?in|install|allow|accept)\b",
     re.I,
 )
+
+
+_BATCH = 5
+
+
+def _page(turn):
+    snapshot = turn.snapshot or {}
+    return _window(turn), snapshot.get("active"), snapshot.get("page_title"), snapshot.get("url")
+
+
+def _final_step(cmd):
+    """Submitting, sending, saving or deleting ends a batch; its result must be seen first."""
+    args = cmd.get("arguments") or {}
+    if cmd.get("name") in ("press", "key_sequence"):
+        return bool(_ONE_SHOT_KEYS.intersection(str(args.get("keys", "")).lower().split()))
+    if cmd.get("name") == "write_text":
+        return args.get("submit") == "enter"
+    return cmd.get("name") not in ("click_control", "write_text", "focus_window", "scroll")
+
+
+def _split_batch(turn, cmd):
+    """A decision may plan up to five steps that need no intermediate look: fill fields,
+    press keys. Returns the first step; the rest wait in a queue bound to the current page
+    and to each control's runtime identity."""
+    actions = cmd.get("actions")
+    if not isinstance(actions, list) or not actions:
+        return cmd, []
+    steps = [a for a in actions[:_BATCH] if isinstance(a, dict) and isinstance(a.get("name"), str)]
+    if not steps:
+        return cmd, []
+    shared = {k: v for k, v in cmd.items() if k not in ("actions", "name", "arguments")}
+    planned = [
+        {**shared, "name": a["name"], "arguments": dict(a.get("arguments") or {})} for a in steps
+    ]
+    for i, step in enumerate(planned):
+        node = step["arguments"].get("id")
+        node = turn.elements.get(node) if type(node) is int else None
+        if step["name"] == "click_control":
+            label = " ".join(str((node or {}).get(k) or "") for k in ("name", "label"))
+            if _ONE_SHOT.search(label):
+                planned = planned[: i + 1]  # a submit/send/delete click is the last step
+                break
+        if _final_step(step) and i < len(planned) - 1:
+            planned = planned[: i + 1]
+            break
+    page = _page(turn)
+    queue = []
+    for step in planned[1:]:
+        step.pop("notes", None)  # notes were recorded once with the first step
+        node = step["arguments"].get("id")
+        node = turn.elements.get(node) if type(node) is int else None
+        identity = tuple(node["runtime_id"]) if node and node.get("runtime_id") else None
+        if type(step["arguments"].get("id")) is int and identity is None:
+            break  # an id without a stable identity cannot be rebound later
+        queue.append({"cmd": step, "identity": identity, "page": page})
+    return planned[0], queue
+
+
+def _queued(turn, queue):
+    """The next planned step, rebound to its control after renumbering; None ends the batch."""
+    if not queue:
+        return None
+    item = queue.pop(0)
+    if item["page"] != _page(turn):
+        queue.clear()
+        return None
+    step = {**item["cmd"], "arguments": dict(item["cmd"]["arguments"]), "queued": True}
+    if item["identity"] is not None:
+        ids = [
+            i
+            for i, e in turn.elements.items()
+            if e.get("runtime_id") and tuple(e["runtime_id"]) == item["identity"]
+        ]
+        if len(ids) != 1:
+            queue.clear()
+            return None
+        step["arguments"]["id"] = ids[0]
+    return step
 
 
 _ONE_SHOT_KEYS = frozenset(
@@ -493,6 +571,7 @@ class Planner:
         after = time.perf_counter() if turn.trail else 0
         written = set()
         pressed = {}  # click signature -> view when it was dispatched
+        plan_queue = []  # steps the model already planned (actions batch)
         # Text already sent to each document editor. A document may take several
         # different writes (append lines, rewrite a line); an identical write may not.
         edits = {}
@@ -649,6 +728,10 @@ class Planner:
                 if controller and not (pending or blocked or restricted or controller.restrict)
                 else None
             )
+            if pending or blocked or restricted or (controller and controller.restrict):
+                plan_queue.clear()
+            elif prepared is None and plan_queue:
+                prepared = _queued(turn, plan_queue)
             jpeg = None
             scope = "none"
             if controller and prepared is None and (turn.snapshot or {}).get("receipt_only"):
@@ -980,9 +1063,13 @@ class Planner:
                 turn.snapshot = await turn.observe()
                 turn.check()
                 records.append("用户已补充要求。旧决策没有执行，请保留已核实状态，按最新要求继续。")
+                plan_queue.clear()
                 stalls = 0
                 continue
             _remember_notes(turn, cmd.get("notes"))
+            if not cmd.get("queued"):
+                cmd, steps = _split_batch(turn, cmd)
+                plan_queue[:] = steps
             name = cmd.get("name")
             args = cmd.get("arguments", {})
             if not isinstance(name, str) or name not in toolset or not isinstance(args, dict):
@@ -1219,6 +1306,13 @@ class Planner:
             dispatched = getattr(turn, "dispatched_at", 0) or 0
             after = dispatched if dispatched >= started else time.perf_counter()
             receipt = _report(name, args, answer)
+            if (
+                not answer.get("ok")
+                or answer.get("verified") is False
+                or getattr(turn, "pending_change", None)
+                or getattr(turn, "uncertain", None)
+            ):
+                plan_queue.clear()  # the rest of a batch assumed this step worked
             turn._plan_receipts.append(receipt)
             if answer.get("ok") or answer.get("verified") is False or dispatched >= started:
                 turn._plan_effects.add(effect)

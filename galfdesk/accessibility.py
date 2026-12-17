@@ -459,6 +459,8 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
         hint = {"role": role.lower(), "name": name, "x": x, "y": y}
         if role == "Edit" and box.bottom - box.top >= _MULTILINE_HEIGHT:
             hint["multiline"] = True  # a textarea: an editor, like a document
+        if role in ("CheckBox", "RadioButton") and (state := _checked(node, library)) is not None:
+            hint["checked"] = state  # a tiny tick is often invisible in a frame diff
         if label and label != name and len(label) <= 48:
             hint["label"] = label
         if "Document" in parent_roles:
@@ -473,6 +475,19 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
         if len(result) >= limit:
             break
     return result
+
+
+def _checked(node, lib):
+    try:
+        toggle = _pattern(node, lib, "Toggle")
+        if toggle is not None:
+            return toggle.CurrentToggleState == lib.ToggleState_On
+        item = _pattern(node, lib, "SelectionItem")
+        if item is not None:
+            return bool(item.CurrentIsSelected)
+    except _UI_ERROR:
+        pass
+    return None
 
 
 _SECONDARY = {"Text", "Group", "Pane"}

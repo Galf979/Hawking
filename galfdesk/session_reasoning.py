@@ -29,7 +29,8 @@ pointer_mode 为 system 时使用 Windows 系统鼠标。先选定要操作的�
 DECIDE = (
     PRINCIPLES
     + """
-只输出一个 JSON 对象。必填 objective、name、arguments，也可提供 criteria、relation、remaining、completion、notes。
+只输出一个 JSON 对象。必填 objective、name、arguments（或 actions），也可提供 criteria、relation、remaining、completion、notes、again。
+接下来几步不必看中间结果（如依次填写多个字段、连续按键）时，用 actions 数组一次给出至多 5 步，每步 {"name","arguments"}，省略外层 name 和 arguments；提交、发送、保存、删除只能是最后一步。任何一步失败或页面变化，后续步骤自动作废并重新观察。
 {"objective":"按用户原话理解的最终目标及约束","name":"工具名","arguments":{},"criteria":["可观察核实的最终条件"],"relation":"new","remaining":"当前动作之后仍需完成的部分","notes":["本步从画面读到、之后还要用的事实"],"completion":"continue"}
 objective 只描述最终结果，行动中改方法时保留原目标。criteria 最多六个短字符串，逐项对应用户要求，纯问答可为空数组。remaining 是一句短话，没有后续步骤时为空字符串，不是动作成功的证据。
 同一按钮或按键有意再按一次（如计算器连按、连续翻页、数量加一）时加 "again":true，前提是最新画面已证明上一次生效；展开、勾选、播放等开关再按会撤销效果，提交、发送、删除不能重复。切换回另一个窗口可直接 focus_window。

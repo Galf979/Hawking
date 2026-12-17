@@ -242,3 +242,91 @@ async def test_textarea_is_an_editor(session):
     ]
     await planner.Planner("写清单再改一行").continue_task(turn)
     assert texts(turn) == ["苹果\n香蕉\n牛奶", "苹果\n香蕉\n酸奶"]
+
+
+def _form(turn):
+    turn.elements.update(
+        {
+            5: {"runtime_id": [42, 5], "role": "edit", "name": "输入框"},
+            6: {"runtime_id": [42, 6], "role": "edit", "name": "输入框"},
+            7: {"runtime_id": [42, 7], "role": "button", "name": "提交报名"},
+            8: {"runtime_id": [42, 8], "role": "checkbox", "name": "同意"},
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_batch_runs_with_one_model_call(session):
+    turn, response = session
+    _form(turn)
+    batch = {
+        "objective": "填表",
+        "actions": [
+            step("write_text", id=2, text="王小明"),
+            step("write_text", id=5, text="3"),
+            step("click_control", id=8),
+        ],
+    }
+    response.side_effect = [batch, step("finish", summary="已填写")]
+    await planner.Planner("填表").continue_task(turn)
+    assert [n for n, _ in turn.sent] == ["write_text", "write_text", "click_control", "finish"]
+    assert response.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_step_drops_the_rest_of_the_batch(session):
+    turn, response = session
+    _form(turn)
+    original = turn.apply.side_effect
+
+    async def execute(batch):
+        result = await original(batch)
+        if len(turn.sent) == 1:
+            turn.trail[-1] = (turn.trail[-1][0], False)
+            return {"ok": False, "feedback": "未找到输入框"}
+        return result
+
+    turn.apply.side_effect = execute
+    batch = {"actions": [step("write_text", id=2, text="王小明"), step("write_text", id=5, text="3")]}
+    response.side_effect = [batch, step("finish", summary="停止")]
+    await planner.Planner("填表").continue_task(turn)
+    assert [n for n, _ in turn.sent] == ["write_text", "finish"]
+
+
+@pytest.mark.asyncio
+async def test_submit_ends_a_batch(session):
+    turn, response = session
+    _form(turn)
+    batch = {
+        "actions": [
+            step("write_text", id=2, text="王小明"),
+            step("click_control", id=7),
+            step("write_text", id=5, text="3"),
+        ]
+    }
+    response.side_effect = [batch, step("finish", summary="已提交")]
+    await planner.Planner("填表并提交").continue_task(turn)
+    assert [n for n, _ in turn.sent] == ["write_text", "click_control", "finish"]
+
+
+@pytest.mark.asyncio
+async def test_queued_steps_follow_their_control_after_renumbering(session):
+    turn, response = session
+    _form(turn)
+    original = turn.apply.side_effect
+
+    async def execute(batch):
+        result = await original(batch)
+        # The page re-renders and numbers controls differently.
+        turn.elements = {
+            11: {"runtime_id": [42, 6], "role": "edit", "name": "输入框"},
+            12: {"runtime_id": [42, 5], "role": "edit", "name": "输入框"},
+            2: {"runtime_id": [42, 2], "role": "edit", "name": "姓名"},
+        }
+        return result
+
+    turn.apply.side_effect = execute
+    batch = {"actions": [step("write_text", id=2, text="王小明"), step("write_text", id=5, text="3")]}
+    response.side_effect = [batch, step("finish", summary="已填写")]
+    await planner.Planner("填表").continue_task(turn)
+    assert turn.sent[1] == ("write_text", {"id": 12, "text": "3"})

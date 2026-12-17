@@ -768,7 +768,7 @@ class VirtualTurn(DesktopTurn):
                     **({"label": e["label"][:48]} if e.get("label") else {}),
                     "parent": e.get("parent", ""),
                     **({"region": "网页正文"} if e.get("in_document") else {}),
-                    **({k: e[k] for k in ("selected", "nearby", "public_target") if k in e}),
+                    **({k: e[k] for k in ("selected", "checked", "nearby", "public_target") if k in e}),
                     "xy": normal(vis.rect, e["x"], e["y"]),
                 }
                 for i, e in self.elements.items()
