@@ -154,8 +154,9 @@ LOCATION_MISS = frozenset(
         "网页或链接刚刚变化，未点击",
     }
 )
-_SECONDS = 105
-_MAX_DECISIONS = 32
+# Long tasks run as long as they make verified progress; _STALL stops a task that does not.
+_SECONDS = 540
+_MAX_DECISIONS = 120
 _STALL = 5
 _BLOCKED = re.compile(
     r"用户(?:已)?(?:要求|停止|取消|拒绝)|接管|登录|密码|验证码|身份验证|验证身份|授权|权限|敏感|受保护|付款|支付|禁止|密钥|安全设置"

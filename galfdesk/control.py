@@ -15,8 +15,8 @@ from .contract import contains_key
 from .desktop import parse
 from .runtime import ProtocolFailure
 
-# Text targets with a stable UIA identity: free-text fields, dropdowns, document editors.
-FIELDS = {"edit", "combobox", "document"}
+# Text targets with a stable UIA identity: free-text and number fields, dropdowns, documents.
+FIELDS = {"edit", "combobox", "document", "spinner"}
 READ = {"observe", "focus_window", "find_app", *perception.NAMES}
 EXIT = {"answer", "finish", "clarify", "stop", "ignore"}
 # Executor semantics, independent of the application and of the words the user used.

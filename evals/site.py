@@ -52,6 +52,8 @@ class State:
         self.forms = []
         self.cart = {}
         self.events = []
+        self.note = ""
+        self.saves = 0
 
     def snapshot(self):
         with self.lock:
@@ -59,6 +61,8 @@ class State:
                 "forms": list(self.forms),
                 "cart": {str(k): v for k, v in self.cart.items()},
                 "events": list(self.events),
+                "note": self.note,
+                "saves": self.saves,
             }
 
 
@@ -148,6 +152,18 @@ def cart_page(state):
     )
 
 
+def note_page(state, saved=False):
+    with state.lock:
+        body = state.note
+    status = "<p class='note'>已保存。</p>" if saved else ""
+    return page(
+        "在线记事本",
+        f"{status}<form method='post' action='/note'>"
+        f"<textarea id='body' name='body' rows='14' cols='56' aria-label='正文'>{html.escape(body)}</textarea>"
+        "<br><input type='submit' value='保存'></form>",
+    )
+
+
 def table_page():
     rows = "".join(
         f"<tr><td>{n}</td>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>"
@@ -190,6 +206,8 @@ def make_handler(state):
                 self._send(form_page())
             elif url.path == "/table":
                 self._send(table_page())
+            elif url.path == "/note":
+                self._send(note_page(state, saved="saved" in query))
             elif url.path == "/state":
                 self._send(json.dumps(state.snapshot(), ensure_ascii=False), kind="application/json")
             else:
@@ -201,7 +219,10 @@ def make_handler(state):
             path = urlsplit(self.path).path
             with state.lock:
                 state.events.append({"path": path, **fields})
-                if path == "/form":
+                if path == "/note":
+                    state.note = fields.get("body", "").replace("\r\n", "\n")
+                    state.saves += 1
+                elif path == "/form":
                     state.forms.append(fields)
                 elif path == "/cart/add" and fields.get("id", "").isdigit():
                     pid = int(fields["id"])
@@ -216,7 +237,9 @@ def make_handler(state):
                         state.cart[pid] = qty
                     else:
                         state.cart.pop(pid, None)
-            if path == "/form":
+            if path == "/note":
+                self._redirect("/note?saved=1")
+            elif path == "/form":
                 self._send(page("报名成功", f"<p>已收到 {html.escape(fields.get('name', ''))} 的报名。</p>"))
             elif path.startswith("/cart"):
                 self._redirect("/cart" if path == "/cart/update" else "/shop?added=1")

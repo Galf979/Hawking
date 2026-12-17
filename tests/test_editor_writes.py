@@ -208,3 +208,24 @@ async def test_toggle_never_repeats(session):
     response.side_effect = [step("click_control", id=3), again, step("finish", summary="已展开")]
     await planner.Planner("展开详情").continue_task(turn)
     assert clicks(turn) == 1
+
+
+@pytest.mark.parametrize(
+    "request_text,chord,allowed",
+    [
+        ("把所有 txt 文件移到归档里", "ctrl+x", True),
+        ("把所有 txt 文件移到归档里", "ctrl+v", True),
+        ("把报告挪到桌面", "ctrl+v", True),
+        ("打开归档文件夹", "ctrl+x", False),
+        ("不要移动文件，只看看", "ctrl+x", False),
+    ],
+)
+def test_move_requests_authorize_one_cut_and_paste(request_text, chord, allowed):
+    from galfdesk import keyboard_events
+
+    t = NS(text=request_text, speech_additions=())
+    if allowed:
+        assert keyboard_events.authorize(t, (chord,)) in ("cut", "paste")
+    else:
+        with pytest.raises(ValueError):
+            keyboard_events.authorize(t, (chord,))

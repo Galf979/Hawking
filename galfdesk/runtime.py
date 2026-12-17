@@ -10,6 +10,9 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from .contract import LABELS, MODULES, validate
 
+# One turn may run a long task; it ends earlier when the planner stops making progress.
+TURN_SECONDS = 600
+
 
 class ProtocolFailure(Exception):
     """Local, non-sensitive diagnostic message."""
@@ -330,7 +333,7 @@ class Runtime:
 
         watcher = asyncio.create_task(pulse())
         try:
-            async with asyncio.timeout(120):
+            async with asyncio.timeout(TURN_SECONDS):
                 await turn.prepare()
                 await provider.run(turn, audio)
             turn.check()

@@ -70,20 +70,10 @@ def app_path(exe):
     return exe
 
 
-def open_notepad(ctx, filename, content="", rect=PRIMARY):
-    path = ctx.work / filename
-    path.write_text(content, encoding="utf-8")
-    stem = path.stem
-    hwnd, pid, _ = desktop.launch(
-        ["notepad.exe", str(path)],
-        lambda p, t, c, e: e == "notepad.exe" and stem in t,
-    )
-    ctx.pids.add(pid)
-    ctx.cleanup.append(lambda: desktop.kill(pid))
-    desktop.settle(hwnd, rect)
-    ctx.windows["notepad"] = hwnd
-    ctx.data["notepad_file"] = path
-    return hwnd
+# Never launch an app that restores the user's previous session into the new window
+# (Windows 11 Notepad reopens every earlier tab, VS Code reopens workspaces). Such a window
+# looks new to the Guard but holds the user's own content. Text editing uses the local
+# site's /note page in a throwaway Edge profile instead.
 
 
 def open_calc(ctx, rect=None):
@@ -156,11 +146,29 @@ def open_excel(ctx, filename, rect=PRIMARY):
         timeout=45,
     )
     ctx.pids.add(pid)
+    # A killed Excel leaves Document Recovery entries; close the test book without saving first.
     ctx.cleanup.append(lambda: desktop.kill(pid))
+    ctx.cleanup.append(lambda: close_workbook(path))
     desktop.settle(hwnd, rect)
     ctx.windows["excel"] = hwnd
     ctx.data["excel_file"] = path
     return hwnd
+
+
+def close_workbook(path):
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    try:
+        book = win32com.client.GetObject(str(path))
+        app = book.Application
+        book.Close(SaveChanges=False)
+        if app.Workbooks.Count == 0:
+            app.Quit()
+        time.sleep(1.0)
+    finally:
+        pythoncom.CoUninitialize()
 
 
 # ---------------------------------------------------------------- oracles
@@ -194,15 +202,16 @@ def excel_values(path, cells):
 # ---------------------------------------------------------------- scenarios
 
 
-def setup_notepad_list(ctx):
+def setup_note_list(ctx):
     ctx.fresh()
-    return open_notepad(ctx, "购物清单.txt")
+    return open_edge(ctx, "/note", "在线记事本")
 
 
-def check_notepad_list(ctx):
-    lines = lines_of(ctx.data["notepad_file"])
+def check_note_list(ctx):
+    state = ctx.site.state.snapshot()
+    lines = [line.strip() for line in state["note"].splitlines() if line.strip()]
     want = ["苹果", "香蕉", "酸奶", "面包", "鸡蛋"]
-    return lines == want, f"文件内容 {lines}"
+    return lines == want and state["saves"] >= 1, f"已保存 {state['saves']} 次，内容 {lines}"
 
 
 def setup_calc_chain(ctx):
@@ -215,16 +224,16 @@ def check_calc_chain(ctx):
     return value in ("288", "288.0"), f"计算器显示 {value!r}"
 
 
-def setup_calc_to_notepad(ctx):
+def setup_calc_to_note(ctx):
     ctx.fresh()
-    open_notepad(ctx, "计算结果.txt", rect=RIGHT)
+    open_edge(ctx, "/note", "在线记事本", rect=RIGHT)
     return open_calc(ctx, (LEFT[0], LEFT[1], 820, 1200))
 
 
-def check_calc_to_notepad(ctx):
-    text = " ".join(lines_of(ctx.data["notepad_file"]))
+def check_calc_to_note(ctx):
+    text = ctx.site.state.snapshot()["note"]
     norm = text.replace(" ", "").replace("x", "×").replace("X", "×").replace("*", "×")
-    return "37×24=888" in norm, f"文件内容 {text!r}"
+    return "37×24=888" in norm, f"记事本内容 {text!r}"
 
 
 def setup_explorer(ctx):
@@ -318,11 +327,11 @@ SCENARIOS = {
     s.name: s
     for s in (
         Scenario(
-            "notepad_list",
+            "note_list",
             "编辑",
-            "在这个记事本里写一个购物清单，每行一项，依次是苹果、香蕉、牛奶、面包、鸡蛋。写好后把牛奶改成酸奶，然后保存文件。",
-            setup_notepad_list,
-            check_notepad_list,
+            "在这个在线记事本里写一个购物清单，每行一项，依次是苹果、香蕉、牛奶、面包、鸡蛋。写好后把牛奶改成酸奶，然后点保存。",
+            setup_note_list,
+            check_note_list,
             budget=150,
             steps_hint=4,
         ),
@@ -336,11 +345,11 @@ SCENARIOS = {
             steps_hint=6,
         ),
         Scenario(
-            "calc_to_notepad",
+            "calc_to_note",
             "跨应用",
-            "用计算器算 37 乘以 24，然后把算式和结果写进记事本，格式是 37×24=结果，最后保存记事本。",
-            setup_calc_to_notepad,
-            check_calc_to_notepad,
+            "用计算器算 37 乘以 24，然后把算式和结果写进右边的在线记事本，格式是 37×24=结果，最后点保存。",
+            setup_calc_to_note,
+            check_calc_to_note,
             budget=180,
             steps_hint=8,
         ),

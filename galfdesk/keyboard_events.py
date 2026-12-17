@@ -118,12 +118,13 @@ _ALIASES = {
 _SUBMIT = frozenset(("enter", "return", "ctrl+enter", "shift+enter"))
 _CLIP_REQUEST = {
     "copy": r"复制|拷贝|\bcopy\b|(?:ctrl|control)\s*\+\s*(?:c\b|insert\b)",
-    "cut": r"剪切|\bcut\b|(?:ctrl|control)\s*\+\s*x\b",
-    "paste": r"粘贴|黏贴|贴上|贴入|贴到|(?:使用|用|从|把|将|取)剪贴板|\bpaste\b|(?:ctrl|control)\s*\+\s*(?:shift\s*\+\s*)?v\b|shift\s*\+\s*insert\b",
+    # Moving files or items is a cut followed by one paste.
+    "cut": r"剪切|移动|移到|移进|移入|移至|挪到|挪进|搬到|转移到|\b(?:cut|move)\b|(?:ctrl|control)\s*\+\s*x\b",
+    "paste": r"粘贴|黏贴|贴上|贴入|贴到|移动|移到|移进|移入|移至|挪到|挪进|搬到|转移到|(?:使用|用|从|把|将|取)剪贴板|\b(?:paste|move)\b|(?:ctrl|control)\s*\+\s*(?:shift\s*\+\s*)?v\b|shift\s*\+\s*insert\b",
 }
 _CLIP_NEGATIVE = re.compile(
     r"(?:不要|别|不准|不许|禁止|不需要|不用|取消|停止|如何|怎么|为什么|不能|"
-    r"don't|do not|never|why|how\s+to).{0,24}(?:复制|拷贝|剪切|粘贴|黏贴|贴上|贴入|贴到|剪贴板|copy|cut|paste|ctrl|control)"
+    r"don't|do not|never|why|how\s+to).{0,24}(?:复制|拷贝|剪切|粘贴|黏贴|贴上|贴入|贴到|剪贴板|移动|移到|挪到|copy|cut|paste|move|ctrl|control)"
     r"|(?:清空|删除|查看|读取|有什么|是什么).{0,6}剪贴板|剪贴板.{0,8}(?:清空|删除|有什么|是什么)",
     re.I,
 )
