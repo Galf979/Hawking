@@ -443,9 +443,20 @@ class VirtualTurn(DesktopTurn):
         if original and (
             not self.target
             or (self.target["hwnd"], self.target["pid"]) != (original["hwnd"], original["pid"])
-        ):
+        ) and not self.followed_dialog(original):
             raise ProtocolFailure("目标已关闭或更换，没有向其他窗口发送操作")
         return True
+
+    def followed_dialog(self, original):
+        """The target moved only because a modal dialog of it opened, or closed again."""
+        switch = getattr(self, "dialog_switch", None)
+        return bool(
+            switch
+            and self.target
+            and original
+            and switch == (original.get("hwnd"), self.target.get("hwnd"))
+            and self.target.get("pid") == original.get("pid")
+        )
 
     async def apply(self, calls):
         controller = self.control
@@ -773,12 +784,14 @@ class VirtualTurn(DesktopTurn):
                     # always refused once the previous action has finished.
                     await r.focus(self, win)
                     self.dialog_owner = h
+                    self.dialog_switch = (h, popup)
                     self.event("target", "已切换到弹出的对话框 " + gui.GetWindowText(popup)[:40])
                 return
             owner = getattr(self, "dialog_owner", None)
             if owner and (not h or not gui.IsWindow(h) or not gui.IsWindowVisible(h)):
                 if gui.IsWindow(owner) and gui.IsWindowEnabled(owner) and (win := self.allowed(owner)):
                     await r.focus(self, win)
+                    self.dialog_switch = (h, owner)
                     self.event("target", "对话框已关闭，回到 " + gui.GetWindowText(owner)[:40])
                 self.dialog_owner = None
         except (pywintypes.error, ValueError, OSError, ProtocolFailure) as exc:

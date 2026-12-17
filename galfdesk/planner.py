@@ -880,9 +880,11 @@ class Planner:
                 # once instead of asking the model for an observe round trip.
                 observed_pending = pending_change
                 before = _window(turn)
+                prior_target = dict(turn.target or {})
                 turn.snapshot = await turn.observe()
                 turn.check()
-                if _window(turn) != before:
+                followed = getattr(turn, "followed_dialog", None)
+                if _window(turn) != before and not (followed and followed(prior_target)):
                     raise ProtocolFailure("核对结果时目标窗口发生变化，未重放动作")
                 if not turn.pending_change:
                     records.append("上一步已经观察到页面变化，请核实当前目标，不要重复点击。")

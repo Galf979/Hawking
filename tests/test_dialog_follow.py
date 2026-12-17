@@ -200,3 +200,13 @@ def test_multi_step_requests_are_told_apart_from_short_commands():
     assert not multi_step("打开计算器")
     assert not multi_step("在计算器里算一下 12 乘 24，再加上 0")
     assert multi_step("在这个报名页面帮我报名，姓名填王小明，城市选上海，同行人数3人，然后提交。")
+
+
+@pytest.mark.asyncio
+async def test_following_a_dialog_is_not_a_replaced_target(desk):
+    turn, state, bound = desk
+    turn.target = {"hwnd": 10, "pid": 7}
+    await virtual.VirtualTurn._follow_dialog(turn)
+    turn.target = {"hwnd": 20, "pid": 7}
+    assert virtual.VirtualTurn.followed_dialog(turn, {"hwnd": 10, "pid": 7})
+    assert not virtual.VirtualTurn.followed_dialog(turn, {"hwnd": 30, "pid": 7})
