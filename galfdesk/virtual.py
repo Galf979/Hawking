@@ -8,6 +8,9 @@ from dataclasses import replace
 
 import cv2
 import numpy as np
+import pywintypes
+import win32gui as gui
+import win32process
 
 from . import (
     accessibility,
@@ -666,6 +669,36 @@ class VirtualTurn(DesktopTurn):
     async def protect_entry(self, hwnd):
         await self.runtime.inject(self, self.runtime.io.protect_entry, hwnd, focus=hwnd)
 
+    def _follow_dialog(self):
+        """A modal dialog (Save As, Go To, a confirmation) disables its owner window. Bind the
+        dialog so the next step can see and answer it, then return to the owner once it closes.
+        Only an enabled popup owned by the target, in the same process, qualifies."""
+        r = self.runtime
+        h = r.io.target
+        try:
+            if h and gui.IsWindow(h) and not gui.IsWindowEnabled(h):
+                popup = gui.GetWindow(h, 6)  # GW_ENABLEDPOPUP
+                if (
+                    popup
+                    and popup != h
+                    and gui.IsWindowVisible(popup)
+                    and win32process.GetWindowThreadProcessId(popup)[1]
+                    == win32process.GetWindowThreadProcessId(h)[1]
+                    and self.allowed(popup)
+                ):
+                    r.io.bind(popup)
+                    self.dialog_owner = h
+                    self.event("target", "已切换到弹出的对话框 " + gui.GetWindowText(popup)[:40])
+                return
+            owner = getattr(self, "dialog_owner", None)
+            if owner and (not h or not gui.IsWindow(h) or not gui.IsWindowVisible(h)):
+                if gui.IsWindow(owner) and gui.IsWindowEnabled(owner) and self.allowed(owner):
+                    r.io.bind(owner)
+                    self.event("target", "对话框已关闭，回到 " + gui.GetWindowText(owner)[:40])
+                self.dialog_owner = None
+        except (pywintypes.error, ValueError, OSError):
+            return
+
     async def observe(self):
         start = time.perf_counter()
         try:
@@ -684,6 +717,7 @@ class VirtualTurn(DesktopTurn):
         self.display_revision = displays.revision()
         r = self.runtime
         vis = r.screen
+        self._follow_dialog()
         handles = list(vis.allowed) if vis.allowed is not None else [w["hwnd"] for w in r.io.windows()]
         present = []
         for h in handles:

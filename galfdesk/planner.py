@@ -300,6 +300,29 @@ def _hoist_arguments(cmd, schema):
     return {**cmd, "arguments": fields} if fields else cmd
 
 
+def _alias_arguments(cmd, schema):
+    """{"window_id": 2} for focus_window(window): when exactly one required field is missing
+    and exactly one unknown field of the same JSON type was given, rename it."""
+    name = cmd.get("name")
+    spec = schema.get(name) if isinstance(name, str) and isinstance(schema, dict) else None
+    args = cmd.get("arguments")
+    if not spec or not isinstance(args, dict):
+        return cmd
+    props = spec.get("properties", {})
+    missing = [k for k in spec.get("required", []) if k not in args]
+    unknown = [k for k in args if k not in props]
+    if len(missing) != 1 or len(unknown) != 1:
+        return cmd
+    want = (props.get(missing[0]) or {}).get("type")
+    value = args[unknown[0]]
+    kind = {int: "integer", str: "string", bool: "boolean"}.get(type(value))
+    if want and kind and want != kind:
+        return cmd
+    fixed = {k: v for k, v in args.items() if k != unknown[0]}
+    fixed[missing[0]] = value
+    return {**cmd, "arguments": fixed}
+
+
 def _split_batch(turn, cmd):
     """A decision may plan up to five steps that need no intermediate look: fill fields,
     press keys. Returns the first step; the rest wait in a queue bound to the current page
@@ -1087,6 +1110,7 @@ class Planner:
                 cmd, steps = _split_batch(turn, cmd)
                 plan_queue[:] = steps
             cmd = _hoist_arguments(cmd, turn.schema)
+            cmd = _alias_arguments(cmd, turn.schema)
             name = cmd.get("name")
             args = cmd.get("arguments", {})
             if not isinstance(name, str) or name not in toolset or not isinstance(args, dict):
