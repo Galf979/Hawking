@@ -406,3 +406,45 @@ def test_production_schema_delimits_system_and_background():
         parse(action("write_text", text="甲\t乙", submit="enter"), SYSTEM_SCHEMA)
     with pytest.raises(ValueError):
         parse(action("clipboard", action="read"), SYSTEM_SCHEMA)
+
+
+def test_a_verified_copy_may_be_followed_by_a_new_one(turn, monkeypatch):
+    turn.text = "把这两个文件剪切到归档里"
+    serial = [5]
+    sent = []
+
+    def emit(chord):
+        sent.append(chord)
+        if chord in ("ctrl+x", "ctrl+c"):
+            serial[0] += 1
+
+    monkeypatch.setattr(kb, "clipboard_sequence", lambda: serial[0])
+
+    def run(chord):
+        return kb.dispatch_chords(
+            turn, WIN, {"keys": chord, "_clip_stamp": serial[0]}, NS(press=emit), Mock(),
+            lambda _: TOKEN, lambda _: (TOKEN, False),
+        )
+
+    run("ctrl+x")
+    run("ctrl+v")
+    run("ctrl+x")  # a second batch after the first was pasted
+    run("ctrl+v")
+    assert sent == ["ctrl+x", "ctrl+v", "ctrl+x", "ctrl+v"]
+
+
+def test_a_copy_that_changed_nothing_is_not_retried(turn, monkeypatch):
+    turn.text = "复制这段文字"
+    monkeypatch.setattr(kb, "clipboard_sequence", lambda: 5)
+    sent = []
+
+    def run():
+        return kb.dispatch_chords(
+            turn, WIN, {"keys": "ctrl+c", "_clip_stamp": 5}, NS(press=sent.append), Mock(),
+            lambda _: TOKEN, lambda _: (TOKEN, False),
+        )
+
+    run()
+    with pytest.raises(ValueError):
+        run()
+    assert sent == ["ctrl+c"]

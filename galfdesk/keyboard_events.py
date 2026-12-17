@@ -123,7 +123,7 @@ _CLIP_REQUEST = {
     "copy": r"复制|拷贝|\bcopy\b|(?:ctrl|control)\s*\+\s*(?:c\b|insert\b)",
     # Moving files or items is a cut followed by one paste.
     "cut": r"剪切|移动|移到|移进|移入|移至|挪到|挪进|搬到|转移到|\b(?:cut|move)\b|(?:ctrl|control)\s*\+\s*x\b",
-    "paste": r"粘贴|黏贴|贴上|贴入|贴到|移动|移到|移进|移入|移至|挪到|挪进|搬到|转移到|(?:使用|用|从|把|将|取)剪贴板|\b(?:paste|move)\b|(?:ctrl|control)\s*\+\s*(?:shift\s*\+\s*)?v\b|shift\s*\+\s*insert\b",
+    "paste": r"粘贴|黏贴|贴上|贴入|贴到|剪切到|剪到|复制到|拷贝到|移动|移到|移进|移入|移至|挪到|挪进|搬到|转移到|(?:使用|用|从|把|将|取)剪贴板|\b(?:paste|move)\b|(?:ctrl|control)\s*\+\s*(?:shift\s*\+\s*)?v\b|shift\s*\+\s*insert\b",
 }
 _CLIP_NEGATIVE = re.compile(
     r"(?:不要|别|不准|不许|禁止|不需要|不用|取消|停止|如何|怎么|为什么|不能|"
@@ -207,8 +207,14 @@ def authorize(turn, chords):
         isinstance(request, str) and re.search(_CLIP_REQUEST[action], request, re.I)
     ) or _CLIP_NEGATIVE.search(request):
         raise ValueError("剪贴板操作需要本轮用户明确要求，未执行")
-    if action in ("copy", "cut") and getattr(turn, "_copy_attempted", False):
-        raise ValueError("本轮已请求复制或剪切，未重发")
+    if (
+        action in ("copy", "cut")
+        and getattr(turn, "_copy_attempted", False)
+        and getattr(turn, "_copied_stamp", None) is None
+    ):
+        # The last copy changed nothing; do not keep trying blindly. After a verified copy a
+        # new selection may be copied or cut (moving files in several batches).
+        raise ValueError("本轮复制或剪切未核实到剪贴板变化，未重发")
     return action
 
 

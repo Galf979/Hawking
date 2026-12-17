@@ -1342,6 +1342,7 @@ class Planner:
                 records.append(
                     f"{named}刚才已经执行过，不要再发同一个动作。按最新画面换一种途径继续："
                     "别的控件、键盘快捷键（如 alt+up 返回上一级、esc 关闭弹出层）、坐标或应用专用工具。"
+                    "若画面已变、确需对新的选中项再做一次（如再次剪切），决策里加 again=true。"
                 )
                 if not refreshed and hasattr(turn, "recover_view"):
                     await turn.recover_view(getattr(turn, "last_failure", ""))
