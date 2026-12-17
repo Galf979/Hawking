@@ -1234,19 +1234,31 @@ class Planner:
                     cmd = await request_json(prompt, payload, model_jpeg, seconds=6)
             except DecisionError as exc:
                 turn.check()
-                if not controller or repair_reply or getattr(turn, "reply_retries", 0) >= 2:
+                # A stalled or dropped request is transient: a long task may meet a few. A
+                # malformed reply is retried once, as before.
+                transient = exc.category in ("timeout", "connection")
+                streak = getattr(turn, "_decision_errors_in_a_row", 0)
+                if (
+                    (not controller and not transient)
+                    or getattr(turn, "reply_retries", 0) >= (6 if transient else 2)
+                    or (repair_reply and not transient)
+                    or streak >= 2
+                ):
                     raise
+                turn._decision_errors_in_a_row = streak + 1
                 turn.reply_retries = getattr(turn, "reply_retries", 0) + 1
                 turn.repair_reply = True
                 turn.reply_issue = exc.category
                 records.append(str(exc))
-                controller.replans += 1
+                if controller:
+                    controller.replans += 1
                 if route == "review":
                     stalls = max(0, stalls - 1)
                 turn.snapshot = await turn.observe()
                 turn.check()
                 continue
             turn.repair_reply = False
+            turn._decision_errors_in_a_row = 0
             turn.check()
             if revision != getattr(turn, "speech_revision", 0):
                 if controller:

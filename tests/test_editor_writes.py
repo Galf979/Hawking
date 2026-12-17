@@ -575,3 +575,23 @@ async def test_a_form_with_unticked_boxes_is_reviewed_once_before_submit(session
     await planner.Planner("帮我报名，不用勾选须知").continue_task(turn)
     assert [n for n, _ in turn.sent].count("click_control") == 1
     assert any("未勾选" in f for f in seen[1]) and any("未勾选" in f for f in seen[2])
+
+
+@pytest.mark.asyncio
+async def test_two_model_timeouts_in_a_row_do_not_end_a_long_task(session):
+    turn, response = session
+    turn.runtime.model_led = True
+    from galfdesk.virtual import SYSTEM_SCHEMA
+
+    names = ("click_control", "write_text", "observe", "stop", "finish")
+    turn.schema = {name: SYSTEM_SCHEMA[name] for name in names}
+    turn.model_options = {"tools": [{"name": n, "description": n} for n in names]}
+    response.side_effect = [
+        {**step("write_text", id=1, text="第一段"), "objective": "写文档", "criteria": ["有两段"]},
+        planner.DecisionError("timeout"),
+        planner.DecisionError("timeout"),
+        step("write_text", id=1, text="第二段"),
+        step("finish", summary="写好了"),
+    ]
+    await planner.Planner("写两段话").continue_task(turn)
+    assert texts(turn) == ["第一段", "第二段"]
