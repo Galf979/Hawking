@@ -61,6 +61,14 @@ def _outside(text):
 
 
 _SAFE = {"observe", "clarify", "stop", "answer", "ignore", "finish", "write_row"}
+# Reading data from somewhere else or computing across rows is a general multi-step task,
+# not the one-row entry fast path. It keeps the normal planner with its own safety checks.
+_BEYOND_ENTRY = re.compile(
+    r"网页|页面|网站|浏览器|(?:从|把).{0,16}(?:抄|复制|读出|读取|摘录)|抄到|抄进|复制到"
+    r"|平均|求和|合计|总和|总价|公式|算出|每行|每一行|多行|逐行|几行"
+    r"|\b(?:average|sum|total|formula|browser|web ?page|copy)\b",
+    re.I,
+)
 GUIDE = """本轮是向原工作表登记一行数据。按原话提取数据，不参考以前的值。仅使用 write_row，
 row 为从 1 开始的整数行号，column 是起始列（从 1 开始）。values 按列给出普通文字和数字组成的 JSON 数组。
 姓名原样保留，金额按数值写入，不添加表头、单位或解释。仅登记，无付款、发送、绘图或另建授权。
@@ -127,6 +135,7 @@ def _context(turn):
 def _entry(turn, words):
     return bool(
         _RECORD.search(words)
+        and not _BEYOND_ENTRY.search(words)
         and (_ROW.search(words) or _CELL.search(words))
         and (
             _context(turn)
@@ -156,6 +165,7 @@ def single_row_goal(turn):
 def _record_scope(turn, words):
     return _entry(turn, words) or bool(
         _RECORD.search(words)
+        and not _BEYOND_ENTRY.search(words)
         and _MONEY.search(words)
         and (_context(turn) or _TABLE.search(words) or re.search("记账|登记|记录|账本", words))
     )

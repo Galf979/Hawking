@@ -38,6 +38,8 @@ _INPUTS = {
     "Spinner": "数值框",
     "Slider": "滑块",
 }
+_LABELLED_FIELDS = {"ComboBox", "Spinner", "Slider", "DataItem"}  # never free-text Edit fields
+_PRIVATE_LABEL = re.compile(r"https?://|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)")
 _SECRET = re.compile(r"\b(?:sk-|ark-|bearer\s+)\S{6,}|(?:token|password|api[_ -]?key)\s*[:=]", re.I)
 
 
@@ -435,6 +437,7 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
         ):
             continue
         name = _INPUTS.get(role) or {"Canvas": "画布", "DataItem": "表格项"}.get(role)
+        label = ""
         if not name:
             try:
                 name = _label(node)
@@ -442,7 +445,19 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
                 continue
             if not name or (role == "Text" and len(name) > 32):
                 continue
+        elif role in _LABELLED_FIELDS and "Document" in parent_roles:
+            # A web dropdown's own label ("城市", "场次") or a table cell's text, as printed on
+            # the page. Free-text fields and native app inputs stay generic. `name` stays generic:
+            # dispatch compares it. Passwords never reach here.
+            try:
+                label = _label(node)
+            except _UI_ERROR:
+                label = ""
+            if _PRIVATE_LABEL.search(label):
+                label = ""
         hint = {"role": role.lower(), "name": name, "x": x, "y": y}
+        if label and label != name and len(label) <= 48:
+            hint["label"] = label
         if "Document" in parent_roles:
             hint["in_document"] = True
         identity = _runtime_id(node, library)
@@ -535,6 +550,110 @@ def _validate_node(api, base, node, x, y):
             return
         cursor = walker.GetParentElement(cursor)
     raise _Rejected(_RECHECK)
+
+
+class EditableField(ValueError):
+    """An editable combobox (search box, autocomplete). Type into it instead of selecting."""
+
+
+def select_option(hwnd: int, x: int, y: int, hint: dict, option: str) -> bool:
+    """Choose one option of an observed dropdown by its exact visible name.
+
+    Works without seeing the popup list: expand, Select() the matching item, collapse.
+    Returns True when the dropdown reads back the chosen option.
+    """
+    option = " ".join(option.split()) if isinstance(option, str) else ""
+    if not option or len(option) > 200 or not option.isprintable():
+        raise ValueError("请给出下拉框里可见的选项文字")
+    if not hint or hint.get("role") != "combobox" or not hint.get("runtime_id"):
+        raise ValueError("目标不是可核实的下拉框")
+    return _query(_select_option, hwnd, x, y, tuple(hint["runtime_id"]), option)
+
+
+def _flat(text):
+    return " ".join((text or "").split())
+
+
+def _option_named(api, lib, box, option):
+    items = box.FindAll(lib.TreeScope_Descendants, api.CreateTrueCondition())
+    for i in range(items.Length if items else 0):
+        node = items.GetElement(i)
+        if (
+            not node.CurrentIsPassword
+            and _flat(node.CurrentName) == option
+            and _pattern(node, lib, "SelectionItem") is not None
+        ):
+            return node
+    return None
+
+
+def _editable_box(api, lib, box):
+    """A search or autocomplete box takes typed text: it is a text field itself or holds one.
+
+    Chromium reports a writable Value even for a plain <select>, so Value is not a signal.
+    """
+    if _pattern(box, lib, "Text") is not None:
+        return True
+    edit = api.CreatePropertyCondition(lib.UIA_ControlTypePropertyId, lib.UIA_EditControlTypeId)
+    return bool(box.FindFirst(lib.TreeScope_Children, edit))  # a NULL COM pointer is falsy, not None
+
+
+def _chosen(lib, box):
+    value = _pattern(box, lib, "Value")
+    if value is not None and value.CurrentValue:
+        return _flat(value.CurrentValue)
+    selection = _pattern(box, lib, "Selection")
+    if selection is not None:
+        current = selection.GetCurrentSelection()
+        if current and current.Length:
+            return _flat(current.GetElement(0).CurrentName)
+    return _flat(box.CurrentName)
+
+
+def _select_option(api, lib, hwnd, x, y, identity, option):
+    path = _path_at(api, lib, hwnd, x, y)
+    base = path[0][0]
+    boxes = [n for n, role in path if role == "ComboBox" and _runtime_id(n, lib) == identity]
+    if len(boxes) != 1:
+        raise UnresolvedTarget("原控件已移动或消失，未操作")
+    box = boxes[0]
+    _validate_node(api, base, box, x, y)
+    if _editable_box(api, lib, box):
+        raise EditableField("可编辑组合框，按文字输入")
+    if _chosen(lib, box) == option:
+        return True
+    expand = _pattern(box, lib, "ExpandCollapse")
+    try:
+        if expand is not None and expand.CurrentExpandCollapseState == lib.ExpandCollapseState_Collapsed:
+            _deliver(expand.Expand)
+        item = None
+        for _ in range(4):  # virtualized lists create their items when opened
+            item = _option_named(api, lib, box, option)
+            if item is not None:
+                break
+            threading.Event().wait(0.12)
+        if item is None:
+            raise _Rejected(f"下拉框中没有“{option[:24]}”这一项，未选择")
+        _deliver(_pattern(item, lib, "SelectionItem").Select)
+    finally:
+        # The popup list covers the controls below it; wait until it is really closed.
+        for _ in range(6):
+            try:
+                if (
+                    expand is None
+                    or expand.CurrentExpandCollapseState != lib.ExpandCollapseState_Expanded
+                ):
+                    break
+                expand.Collapse()
+            except _UI_ERROR:
+                break
+            threading.Event().wait(0.06)
+    for _ in range(4):
+        if _chosen(lib, box) == option:
+            threading.Event().wait(0.12)  # let the page settle before the next action
+            return True
+        threading.Event().wait(0.08)
+    return False
 
 
 def _deliver(action, *args):

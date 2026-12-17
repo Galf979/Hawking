@@ -210,7 +210,8 @@ _SYSTEM_WRITE_TEXT = function(
     "write_text",
     "输入文字。优先传控件 id；若自绘输入框无控件 id（如飞书聊天框、搜索框、网页富文本），"
     "直接传输入框中心的窗口坐标 x,y 一步完成点击聚焦与输入；若已聚焦输入框则省略 id 和坐标。"
-    "当用户本轮明确要求发送消息（如“跟他说…”“发个…”）或回车搜索时，直接传 submit='enter' 一步完成输入与发送。",
+    "当用户本轮明确要求发送消息（如“跟他说…”“发个…”）或回车搜索时，直接传 submit='enter' 一步完成输入与发送。"
+    "id 是不可编辑的下拉框时，text 传要选的选项文字即可直接选中，不必先点开下拉框。",
     {
         "text": prop("用户要求的文字，1 至 2000 字，可含换行和 Tab。多行后不可自动提交"),
         "id": ELEMENT,
@@ -752,6 +753,8 @@ class VirtualTurn(DesktopTurn):
                         pass
         self.check()
         for item in items:
+            if item.get("label") and contains_key(item["label"]):
+                item.pop("label")
             if not contains_key(item["name"]):
                 self.elements[len(self.elements) + 1] = item
         view = {
@@ -762,6 +765,7 @@ class VirtualTurn(DesktopTurn):
                     "id": i,
                     "role": e["role"],
                     "name": e["name"][:72],
+                    **({"label": e["label"][:48]} if e.get("label") else {}),
                     "parent": e.get("parent", ""),
                     **({"region": "网页正文"} if e.get("in_document") else {}),
                     **({k: e[k] for k in ("selected", "nearby", "public_target") if k in e}),
@@ -1388,9 +1392,40 @@ class VirtualTurn(DesktopTurn):
         finally:
             self.action_revision = None
 
+    async def choose_option(self, elem, option):
+        """Pick a dropdown option by name through UI Automation, in either pointer mode.
+
+        The popup list is a separate window that is often missing from the observation,
+        so clicking the box and then guessing an option does not converge.
+        """
+        r = self.runtime
+        h = self.identity(self.target)
+        xy = self.hit((elem["x"], elem["y"]))
+        if self.last_write == (h, xy, option):
+            raise ValueError("已选中该选项，未重复操作")
+        await self.confirm("选择下拉选项 " + option[:30], xy=xy)
+        chosen = await r.inject(self, r.io.select_option, *xy, elem, option, focus=h)
+        self.last_write = (h, xy, option)
+        if chosen:
+            return f"已选中下拉选项“{option[:30]}”。已回读下拉框，内容一致"
+        return f"已选择下拉选项“{option[:30]}”，请核对下拉框的显示"
+
     async def dispatch_control(self, name, a):
         r = self.runtime
         elem = self.elements.get(a.get("id"))
+        if (
+            name == "write_text"
+            and elem
+            and elem.get("role") == "combobox"
+            and elem.get("runtime_id")
+            and not elem.get("editable")
+            and isinstance(r.io, BackgroundDesktop)
+            and not (self.control and self.control.prior_value is not None)
+        ):
+            try:
+                return await self.choose_option(elem, a["text"])
+            except accessibility.EditableField:
+                elem["editable"] = True  # a search box: fall through to typing
         if r.system_pointer and name == "pointer_gesture":
             return await pointer_events.execute(self, a)
         if r.system_pointer and name in screen_input.POINTER:

@@ -222,3 +222,21 @@ def test_explicit_negative_non_entry_action_does_not_revoke_entry(extra):
     assert not scope.allowed(t, "press")
     assert not scope.allowed(t, "new_workbook")
     assert not scope.allowed(t, "draw_path")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "把网页上四家公司第四季度的营收抄到右边的 Excel 里：A 列写公司名，B 列写 Q4 营收，"
+        "从第一行开始，然后在 B5 算出这四家的平均值。",
+        "从浏览器的报价单里把三项价格复制到表格第二行，再在 D2 写总价",
+        "把表格每行的金额加起来，在 B10 写合计 ¥",
+    ],
+)
+def test_cross_source_or_computed_tasks_keep_general_tools(text):
+    t = turn(text)
+    assert not scope.row_intent(t)
+    assert not scope.is_record(t)
+    for name in ("focus_window", "click_control", "write_text", "press"):
+        assert scope.allowed(t, name)
+    assert not scope.allowed(t, "write_row")

@@ -83,6 +83,31 @@ async def test_document_takes_distinct_edits_but_not_an_identical_repeat(session
 
 
 @pytest.mark.asyncio
+async def test_notes_carry_facts_to_later_steps(session):
+    turn, response = session
+    response.side_effect = [
+        {**step("click_control", id=2), "notes": ["第 2 页：运动 无线耳机 S1 ¥149", "Air 3 ¥699"]},
+        {**step("click_control", id=1), "notes": "第 2 页：运动 无线耳机 S1 ¥149"},
+        {**step("click_control", id=1), "notes": ["密码 sk-abcdefghijklmnop1234"]},
+        step("finish", summary="已比较"),
+    ]
+    await planner.Planner("找到最便宜的无线耳机").continue_task(turn)
+    payloads = [call.args[1] for call in response.call_args_list]
+    assert "notes" not in payloads[0]
+    assert payloads[1]["notes"] == ["第 2 页：运动 无线耳机 S1 ¥149", "Air 3 ¥699"]
+    assert payloads[3]["notes"] == ["第 2 页：运动 无线耳机 S1 ¥149", "Air 3 ¥699"]
+
+
+def test_notes_are_bounded():
+    turn = NS()
+    for i in range(30):
+        planner._remember_notes(turn, [f"事实 {i}", "x" * 400, 5])
+    assert len(turn._plan_notes) == planner._NOTES
+    assert all(len(n) <= 140 for n in turn._plan_notes)
+    assert turn._plan_notes[-1] == "事实 29"
+
+
+@pytest.mark.asyncio
 async def test_form_field_still_takes_one_write(session):
     turn, response = session
     response.side_effect = [

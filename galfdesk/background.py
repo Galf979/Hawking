@@ -618,6 +618,16 @@ class BackgroundDesktop(NativeDesktop):
         self.point = (x, y)
         accessibility.dispatch_at(root.hwnd, x, y, semantic=hint, check=check)
 
+    def select_option(self, x, y, hint, option):
+        """Choose one dropdown option through UI Automation. No pointer or keyboard input."""
+        self.reset_input()
+        self._auto_entry = False
+        root = self._validate()
+        if hint.get("role") != "combobox" or (x, y) != (hint["x"], hint["y"]):
+            raise ValueError("目标不是可核实的下拉框")
+        self.point = (x, y)
+        return accessibility.select_option(root.hwnd, x, y, hint, option)
+
     @_physical()
     def check_surface_point(self, x, y):
         """An unobstructed point in one foreground client area (including child panes)."""

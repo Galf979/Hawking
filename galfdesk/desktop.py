@@ -48,7 +48,8 @@ DESKTOP_TOOLS = [
     ),
     function(
         "write_text",
-        "可选 id 定位输入框，省略 id 则在当前焦点输入。一次写入单行 Unicode，默认不替换",
+        "可选 id 定位输入框，省略 id 则在当前焦点输入。一次写入单行 Unicode，默认不替换。"
+        "id 是不可编辑的下拉框时，text 传要选的选项文字即可直接选中，不必先点开下拉框",
         {
             "text": prop("输入内容，1 至 500 字"),
             "id": ELEMENT,
