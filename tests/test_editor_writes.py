@@ -595,3 +595,16 @@ async def test_two_model_timeouts_in_a_row_do_not_end_a_long_task(session):
     ]
     await planner.Planner("写两段话").continue_task(turn)
     assert texts(turn) == ["第一段", "第二段"]
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_write_may_be_replaced_once_with_the_users_words(session):
+    turn, response = session
+    response.side_effect = [
+        step("write_text", id=2, text="report", mode="replace"),
+        step("write_text", id=2, text="年度报告.docx", mode="replace"),
+        step("write_text", id=2, text="年度报告.docx", mode="replace"),  # an exact repeat
+        step("finish", summary="已改名"),
+    ]
+    await planner.Planner("把 report.docx 重命名为 年度报告.docx").continue_task(turn)
+    assert texts(turn) == ["report", "年度报告.docx"]

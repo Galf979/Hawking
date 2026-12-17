@@ -1429,6 +1429,16 @@ class Planner:
                     and cmd.get("completion") == "repair"
                 )
                 and not (_editor(turn, args) and target in edits and edit not in edits[target])
+                # A whole-value replace with new text corrects the field (the controller allows
+                # it once, with the user's own words); an exact repeat stays refused.
+                and not (
+                    target[1]
+                    and args.get("mode") == "replace"
+                    and edit not in edits.get(target, ())
+                    and str(args.get("text", "")) in " ".join(
+                        str(x or "") for x in (self.goal, getattr(turn, "text", ""), getattr(turn, "transcript", ""))
+                    )
+                )
             ):
                 records.append("此输入框已写入或无法区分。不要重复填写，请核对其他明确指定的目标。")
                 continue
@@ -1602,8 +1612,7 @@ class Planner:
                     block_writes = True
                 else:
                     written.add(target)
-                    if _editor(turn, args):
-                        edits.setdefault(target, set()).add(edit)
+                    edits.setdefault(target, set()).add(edit)
             records.append(receipt["feedback"])
             if not answer.get("ok"):
                 faults += 1

@@ -691,10 +691,12 @@ class Controller:
                 pass  # a different edit of the same document (append, rewrite a line)
             elif self.write_target in self.edits:
                 corrected = args["text"]
+                # One correction of a field already written: a whole-value replace with text
+                # the user said in this turn. No repair flag is needed for that.
                 if (
-                    not self.can_correct(number)
+                    not self.edits[self.write_target]
+                    or self.write_target in self.used_corrections
                     or args.get("mode") != "replace"
-                    or (self.decision or {}).get("completion") != "repair"
                     or corrected not in (t.text or getattr(t, "transcript", ""))
                     or corrected == self.edits[self.write_target]
                 ):
