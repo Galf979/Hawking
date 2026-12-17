@@ -7,7 +7,8 @@
 ```powershell
 .\.venv\Scripts\python.exe -m evals.run --trace          # 全部场景，键盘指令路径，系统鼠标模式
 .\.venv\Scripts\python.exe -m evals.run web_form calc_chain --repeat 3
-.\.venv\Scripts\python.exe -m evals.run --voice note_list # 合成普通话经豆包实时模型
+.\.venv\Scripts\python.exe -m evals.run --voice note_list # 合成普通话经产品的常开语音通道（悬浮岛的 Duplex）
+.\.venv\Scripts\python.exe -m evals.run --voice-utterance note_list # 单句豆包会话（键盘回退的语音路径）
 .\.venv\Scripts\python.exe -m evals.run --pointer background
 .\.venv\Scripts\python.exe -m evals.run --setup-only     # 只开关应用，不调用模型
 .\.venv\Scripts\python.exe -m evals.show 7 --decisions   # 查看最近 7 条记录及每步决策

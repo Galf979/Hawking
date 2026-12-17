@@ -132,6 +132,19 @@ def install_script(path):
     planner.request_json = scripted
 
 
+async def _pcm_source(pcm):
+    """Microphone-like packets: a little silence, the speech, then silence for as long as asked."""
+    from galfdesk.live import NoiseGate
+    from galfdesk.media import CHUNK
+
+    gate = NoiseGate()
+    at = -20 * CHUNK
+    while True:
+        data = pcm[at : at + CHUNK] if 0 <= at < len(pcm) else bytes(CHUNK)
+        yield gate.filter(data)[0]
+        at += CHUNK
+
+
 async def run_one(scenario, args):
     from galfdesk.diagnostics import Recorder
     from galfdesk.island import _KeyboardFallback
@@ -145,12 +158,13 @@ async def run_one(scenario, args):
     if args.trace:
         install_trace(decisions)
     runtime = None
+    connection = None  # the voice channel, when one is open
     started = time.perf_counter()
     record = {
         "at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "scenario": scenario.name,
         "category": scenario.category,
-        "mode": "voice" if args.voice else "keyboard",
+        "mode": "voice" if args.voice else "utterance" if args.voice_utterance else "keyboard",
         "pointer": args.pointer,
         "profile": args.profile,
         "command": scenario.command,
@@ -202,15 +216,33 @@ async def run_one(scenario, args):
         runtime.arm()
         t0 = time.perf_counter()
         evidence = {}
+        # One instruction, spoken without a sentence-final pause in the middle: a pause longer
+        # than the speech gate's end threshold would end the utterance there.
+        spoken = scenario.command.rstrip("。").replace("。", "，") + "。"
         if args.voice:
+            # The product's always-on voice channel (the island's Duplex), fed with speech.
+            from galfdesk.config import load_key
+            from galfdesk.live import Duplex
+            from galfdesk.speech import synthesize
+
+            link = Duplex(runtime, load_key(), notice)
+            connection = asyncio.create_task(link.run(_pcm_source(synthesize(spoken))))
+            await asyncio.wait_for(link.ready.wait(), 15)
+            t0 = time.perf_counter()
+            async with asyncio.timeout(45):
+                while not runtime.task:
+                    if connection.done():
+                        await connection
+                        raise RuntimeError("语音会话结束时没有开始任务")
+                    await asyncio.sleep(0.025)
+            task = runtime.task
+        elif args.voice_utterance:
+            # One-shot Seed session per utterance (the keyboard fallback's speech path).
             from galfdesk.bench import feed_voice
             from galfdesk.config import load_key
             from galfdesk.seed import Seed
             from galfdesk.speech import synthesize
 
-            # One instruction, spoken without a sentence-final pause in the middle: a pause
-            # longer than the speech gate's end threshold would end the utterance there.
-            spoken = scenario.command.rstrip("。").replace("。", "，") + "。"
             task = await feed_voice(runtime, synthesize(spoken), Seed(load_key()), evidence)
         else:
             task = runtime.start(None, _KeyboardFallback(), text=scenario.command)
@@ -253,6 +285,9 @@ async def run_one(scenario, args):
         record["notes"] = notes
         if decisions:
             record["decisions"] = decisions
+        if connection is not None:
+            connection.cancel()
+            await asyncio.gather(connection, return_exceptions=True)
         guard.close()
         if runtime:
             try:
@@ -326,7 +361,8 @@ async def main_async(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenarios", nargs="*")
-    parser.add_argument("--voice", action="store_true")
+    parser.add_argument("--voice", action="store_true", help="合成语音经产品的常开语音通道（Duplex）")
+    parser.add_argument("--voice-utterance", action="store_true", help="合成语音经单句豆包会话（键盘回退的语音路径）")
     parser.add_argument("--profile", default="realtime", choices=("realtime", "deepseek", "evolving", "turbo", "legacy"))
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--setup-only", action="store_true")

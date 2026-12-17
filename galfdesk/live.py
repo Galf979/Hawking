@@ -90,6 +90,19 @@ def realtime_call(item):
     return Call(item.get("call_id"), name, raw)
 
 
+
+# Clauses of a spoken request: "姓名填王小明，城市选上海，…，然后提交" is several operations.
+_CLAUSE = re.compile(r"[，,。；;、]|然后|接着|之后|再把|再去|并且|同时")
+
+
+def multi_step(transcript):
+    """A request of three or more operations (not a short command or a question)."""
+    text = (transcript or "").strip()
+    if len(text) < 16:
+        return False
+    return len([part for part in _CLAUSE.split(text) if len(part.strip()) >= 2]) >= 3
+
+
 class NoiseGate:
     """A 120 ms pre-roll preserves quiet consonants without forwarding isolated taps."""
 
@@ -394,11 +407,17 @@ class SpokenPlan:
         """Transfer this generation once, with a fixed, non-content diagnostic reason."""
         turn.check()
         if self.q.replanning or self.q.blocked or self.live._expired(self.q) or not self.live.running:
+            why = (
+                "replanning" if self.q.replanning else "blocked" if self.q.blocked
+                else "expired" if self.live._expired(self.q) else "stopped"
+            )
+            turn.event("progress", f"未转交规划模型（{reason}，{why}）")
             raise asyncio.CancelledError
         timing = getattr(turn, "timing", None)
         if isinstance(timing, dict):
             timing["handoff_reason"] = reason
         self.live.note("planner_handoff")
+        turn.event("progress", f"交给规划模型继续（{reason}）")
         if batch:
             await self.handoff(turn, batch, result)
         else:
@@ -416,12 +435,28 @@ class SpokenPlan:
             batch = await self._next_batch(turn, result)
             turn.check()
             if q.blocked or q.replanning or not self.live.running or self.live._expired(q):
+                turn.event(
+                    "progress",
+                    "实时会话已结束（"
+                    + ("blocked" if q.blocked else "replanning" if q.replanning
+                       else "expired" if self.live._expired(q) else "stopped")
+                    + "）",
+                )
                 raise asyncio.CancelledError
             if q.additions:
                 return await self._escalate(turn, "speech_revision")
             if not batch:
                 return await self._escalate(
                     turn, "response_ended" if q.ended and not q.seed_continue else "tool_timeout"
+                )
+            if multi_step(q.transcript or self.transcript):  # the caption may follow the first call
+                # A request of several operations is carried out step by step by the planner:
+                # the realtime model skipped fields, talked between steps and never handed over.
+                return await self._escalate(
+                    turn,
+                    "multi_step",
+                    batch,
+                    {"ok": False, "feedback": "这是多步任务，已交给规划模型逐步执行。不要再调用工具。"},
                 )
             calls = [realtime_call(i) for i in batch]
             name = calls[0].name if len(calls) == 1 else ""

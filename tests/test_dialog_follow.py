@@ -192,3 +192,11 @@ def test_adding_the_same_product_again_is_the_same_commit():
     first = planner.commit_key(turn, "click_control", {"id": 14})
     turn.elements[14] = {**turn.elements[14], "runtime_id": [99]}  # the page was reloaded
     assert planner.commit_key(turn, "click_control", {"id": 14}) == first
+
+
+def test_multi_step_requests_are_told_apart_from_short_commands():
+    from galfdesk.live import multi_step
+
+    assert not multi_step("打开计算器")
+    assert not multi_step("在计算器里算一下 12 乘 24，再加上 0")
+    assert multi_step("在这个报名页面帮我报名，姓名填王小明，城市选上海，同行人数3人，然后提交。")

@@ -71,7 +71,7 @@ def pair(monkeypatch):
         refreshes=0,
         timing={},
         remaining="",
-        transcript="点击目录，然后选择第二项，读出状态",
+        transcript="点击目录并读出第二项的状态",
         allowed=lambda h: dict(WIN),
     )
     t.control = Controller(t)
@@ -331,4 +331,16 @@ async def test_speech_revision_during_readback_moves_once_to_new_intent(pair, mo
     p.live._fresh_frame = addition
     await p.run(t, None)
     assert t.timing == {"seed_steps": 1, "handoff_reason": "speech_revision"}
+    waiting.assert_awaited_once_with(t)
+
+
+async def test_a_multi_step_request_is_handed_to_the_planner_before_any_tool_runs(pair, monkeypatch):
+    p, t = pair
+    waiting = AsyncMock()
+    monkeypatch.setattr(planner.Planner, "continue_task", waiting)
+    p.transcript = t.transcript = p.q.transcript = "在报名页填姓名王小明，城市选上海，勾选同意须知，然后提交"
+    await issue(p, "click_control", 1, id=9)
+    await asyncio.wait_for(p.run(t, None), 0.3)
+    assert t.timing["handoff_reason"] == "multi_step"
+    assert not t.trail  # the realtime model's own first step was not dispatched
     waiting.assert_awaited_once_with(t)
