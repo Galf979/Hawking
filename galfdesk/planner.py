@@ -427,6 +427,10 @@ _ONE_SHOT_KEYS = frozenset(
 REPEATABLE = frozenset(("click_control", "press", "key_sequence", "focus_window"))
 
 
+# A dialog's answer buttons ("是(Y)", "否(N)", "Yes", "No") confirm or refuse what it asks.
+_DIALOG_ANSWER = re.compile(r"^(?:是|否|全是|全否|yes|no|yes to all|no to all)\s*(?:\([A-Za-z]\)|（[A-Za-z]）)?$", re.I)
+
+
 def _submit_review(turn, name, args, cmd):
     """A pause before submitting a web form, like a review before sending: once per view,
     name the boxes still unticked on the page. Ticking what the task asked for, or confirming
@@ -476,7 +480,7 @@ def _one_shot_step(turn, name, args):
             ]
             node = min(near, key=lambda row: row[0])[1] if near else None
     label = " ".join(str((node or {}).get(k) or "") for k in ("name", "label"))
-    return bool(_ONE_SHOT.search(label))
+    return bool(_ONE_SHOT.search(label) or _DIALOG_ANSWER.match(label.strip()))
 
 
 _TOGGLE = re.compile(r"展开|收起|折叠|播放|暂停|开关|勾选|全选|显示|隐藏|静音|\b(?:expand|collapse|play|pause|toggle|mute|show|hide)\b", re.I)

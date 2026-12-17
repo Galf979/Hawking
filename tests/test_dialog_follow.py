@@ -95,3 +95,10 @@ def test_ambiguous_neighbours_do_not_snap():
         }
     )
     assert virtual.VirtualTurn.snap_point(turn, {"x": 500, "y": 560}) is None
+
+
+def test_a_dialog_answer_is_a_one_shot_step():
+    turn = NS(elements={1: {"role": "button", "name": "是(Y)"}, 2: {"role": "button", "name": "是否继续阅读"}},
+              runtime=NS(screen=NS(rect=None)))
+    assert planner._one_shot_step(turn, "click_control", {"id": 1})
+    assert not planner._one_shot_step(turn, "click_control", {"id": 2})
