@@ -913,6 +913,25 @@ def _grid_cell(api, lib, win):
     )
 
 
+def _grid_focus(win):
+    """True: a spreadsheet cell of this window has the focus. False: something else does.
+    None: the application stayed too busy to say (about a second)."""
+    if not ctypes.windll.user32.IsWindow(wintypes.HWND(win["hwnd"])):
+        return False
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            if _responsive(win["hwnd"]):
+                return bool(accessibility._query(_grid_cell, win))
+        except ValueError:
+            return False  # the focus is outside this window or protected: not a cell
+        except (accessibility.comtypes.COMError, OSError):
+            pass
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.08)
+
+
 def _responsive(hwnd):
     """The window's thread answers a no-op message within 250 ms (it is not hung or busy)."""
     result = ctypes.c_size_t()
@@ -1111,10 +1130,11 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
     multiline = "\n" in text or "\t" in text
     if multiline and args.get("submit") == "enter":
         raise ValueError("多行或制表符文本不自动提交")
-    try:
-        grid = accessibility._query(_grid_cell, win)
-    except (accessibility.comtypes.COMError, OSError, ValueError):
-        grid = False  # a cell still being edited refuses automation; the field path decides
+    grid = _grid_focus(win)
+    if grid is None:
+        # A busy spreadsheet answered neither yes nor no: typing blindly could leave a cell
+        # in edit mode for the rest of the task.
+        raise ValueError("表格正忙，未能确认输入位置，未输入；请稍后观察再继续")
     if grid:
         # The active cell of a spreadsheet: values typed, Tab between columns, Enter commits
         # each row, so no cell is left in edit mode. Single values take the same path.
