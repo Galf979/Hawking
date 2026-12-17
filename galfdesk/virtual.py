@@ -1509,8 +1509,19 @@ class VirtualTurn(DesktopTurn):
         )
         commit = None
         if self.runtime.model_led and name in ("click_control", "click_point"):
-            from .planner import commit_key
+            from .planner import _view_key, commit_key, unticked_boxes
 
+            decided = getattr(self.control, "decision", None)
+            again = isinstance(decided, dict) and decided.get("again") is True
+            unticked = unticked_boxes(self, name, a)
+            view = _view_key(self)
+            if unticked and not again and getattr(self, "_submit_paused", None) != view:
+                # The realtime model has no again flag: pause once per view, as before sending.
+                self._submit_paused = view
+                raise ValueError(
+                    "未提交。页面上还有未勾选的复选框：" + "、".join(unticked[:6])
+                    + "。任务要求勾选的先勾选再提交；确认都不需要勾选时，再提交一次。"
+                )
             commit = commit_key(self, name, a)
             if commit and commit in self.commits:
                 # Both the planner and the realtime model reach here: a form sent once is

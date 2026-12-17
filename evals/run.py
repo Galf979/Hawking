@@ -208,7 +208,10 @@ async def run_one(scenario, args):
             from galfdesk.seed import Seed
             from galfdesk.speech import synthesize
 
-            task = await feed_voice(runtime, synthesize(scenario.command), Seed(load_key()), evidence)
+            # One instruction, spoken without a sentence-final pause in the middle: a pause
+            # longer than the speech gate's end threshold would end the utterance there.
+            spoken = scenario.command.rstrip("。").replace("。", "，") + "。"
+            task = await feed_voice(runtime, synthesize(spoken), Seed(load_key()), evidence)
         else:
             task = runtime.start(None, _KeyboardFallback(), text=scenario.command)
         turn = runtime.turn

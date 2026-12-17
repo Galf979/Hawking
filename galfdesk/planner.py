@@ -437,13 +437,7 @@ def _submit_review(turn, name, args, cmd):
     again=true, lets the submit through."""
     if name not in ("click_control", "click_point") or cmd.get("again") is True:
         return None
-    if not _one_shot_step(turn, name, args):
-        return None
-    unticked = [
-        str(e.get("label") or e.get("name") or "")[:24]
-        for e in turn.elements.values()
-        if e.get("role") == "checkbox" and e.get("checked") is False and e.get("in_document")
-    ]
+    unticked = unticked_boxes(turn, name, args)
     if not unticked:
         return None
     # Every submit while boxes stay unticked needs an explicit confirmation: the model once
@@ -452,6 +446,17 @@ def _submit_review(turn, name, args, cmd):
         "未提交。页面上还有未勾选的复选框：" + "、".join(unticked[:6]) + "。"
         "任务要求勾选的，先用 click_control 勾选它们，再提交；确认都不需要勾选时，提交决策里加 again=true。"
     )
+
+
+def unticked_boxes(turn, name, args):
+    """Labels of a web page's unticked checkboxes, when this step submits or sends."""
+    if name not in ("click_control", "click_point") or not _one_shot_step(turn, name, args):
+        return []
+    return [
+        str(e.get("label") or e.get("name") or "")[:24]
+        for e in turn.elements.values()
+        if e.get("role") == "checkbox" and e.get("checked") is False and e.get("in_document")
+    ]
 
 
 def _one_shot_step(turn, name, args):

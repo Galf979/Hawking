@@ -148,3 +148,26 @@ def test_a_number_is_typed_as_text():
     assert keyboard_events.validate_text(2.5) == "2.5"
     with pytest.raises(ValueError):
         keyboard_events.validate_text(True)
+
+
+@pytest.mark.asyncio
+async def test_the_realtime_path_pauses_once_before_submitting_with_unticked_boxes():
+    from unittest.mock import AsyncMock, Mock
+
+    r = virtual.VirtualRuntime(Mock(), None, Mock(), model_led=True, allowed={}, system_pointer=True)
+    r.armed = True
+    t = virtual.VirtualTurn(r, r.generation)
+    t.target = {"hwnd": 5, "pid": 6, "title": "报名"}
+    t.elements = {
+        1: {"role": "button", "name": "提交报名", "runtime_id": [1], "x": 10, "y": 10, "in_document": True},
+        2: {"role": "checkbox", "name": "我已阅读并同意活动须知", "checked": False, "in_document": True},
+    }
+    t.operate = AsyncMock(return_value="已点击")
+    r.before_action = AsyncMock()
+    try:
+        with pytest.raises(ValueError, match="未勾选"):
+            await t.run_action("click_control", {"id": 1})
+        assert await t.run_action("click_control", {"id": 1}) == "已点击"  # insisted: once per view
+        assert t.operate.await_count == 1
+    finally:
+        await r.shutdown()
