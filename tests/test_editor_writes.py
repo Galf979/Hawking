@@ -330,3 +330,16 @@ async def test_queued_steps_follow_their_control_after_renumbering(session):
     response.side_effect = [batch, step("finish", summary="已填写")]
     await planner.Planner("填表").continue_task(turn)
     assert turn.sent[1] == ("write_text", {"id": 12, "text": "3"})
+
+
+@pytest.mark.asyncio
+async def test_top_level_tool_fields_are_hoisted(session):
+    turn, response = session
+    turn.schema["finish"] = {"properties": {"summary": {}, "evidence": {}}}
+    response.side_effect = [
+        step("write_text", id=2, text="王小明"),
+        {"name": "finish", "summary": "已填写", "evidence": "姓名框为王小明", "objective": "填写"},
+    ]
+    await planner.Planner("姓名填王小明").continue_task(turn)
+    assert turn.sent[-1] == ("finish", {"summary": "已填写", "evidence": "姓名框为王小明"})
+    assert response.await_count == 2

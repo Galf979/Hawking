@@ -288,6 +288,18 @@ def _final_step(cmd):
     return cmd.get("name") not in ("click_control", "write_text", "focus_window", "scroll")
 
 
+def _hoist_arguments(cmd, schema):
+    """Some replies put a tool's own fields at the top level, e.g.
+    {"name": "finish", "summary": ..., "evidence": ...}. Move exactly those fields into
+    arguments instead of spending another model call on a format repair."""
+    name = cmd.get("name")
+    spec = schema.get(name) if isinstance(name, str) and isinstance(schema, dict) else None
+    if not spec or cmd.get("arguments"):
+        return cmd
+    fields = {k: cmd[k] for k in spec.get("properties", {}) if k in cmd}
+    return {**cmd, "arguments": fields} if fields else cmd
+
+
 def _split_batch(turn, cmd):
     """A decision may plan up to five steps that need no intermediate look: fill fields,
     press keys. Returns the first step; the rest wait in a queue bound to the current page
@@ -1070,6 +1082,7 @@ class Planner:
             if not cmd.get("queued"):
                 cmd, steps = _split_batch(turn, cmd)
                 plan_queue[:] = steps
+            cmd = _hoist_arguments(cmd, turn.schema)
             name = cmd.get("name")
             args = cmd.get("arguments", {})
             if not isinstance(name, str) or name not in toolset or not isinstance(args, dict):
