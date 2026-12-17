@@ -186,7 +186,10 @@ def test_no_enter_after_switched_editor_or_interruption(worker, monkeypatch, fai
 
     monkeypatch.setattr(si, "_field", field)
     device.type_text.side_effect = revise
-    with pytest.raises(InterruptedError):
+    # A revised request stops the turn. A moved focus or a wrong read-back fails only this
+    # step (PartialInput): the task goes on from a fresh view, nothing is re-sent or submitted.
+    expected = InterruptedError if failure == "revised" else si.PartialInput
+    with pytest.raises(expected):
         si._keys.__wrapped__(
             worker, WINDOW, None, {"text": "x" * 48, "submit": "enter"}, 3, threading.Event()
         )

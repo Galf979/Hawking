@@ -456,6 +456,9 @@ def _control(turn, args):
         and type(args.get("y")) is int
     ):
         return f"xy:{args['x'] // 35}:{args['y'] // 35}"
+    focus = getattr(turn, "focus_rid", None)
+    if "text" in args and "id" not in args and "x" not in args and isinstance(focus, tuple) and focus:
+        return json.dumps(list(focus))  # typing into the observed focused field
     return None
 
 

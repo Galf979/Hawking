@@ -590,14 +590,20 @@ async def pointer_action(turn, name, args, elem):
     await turn.confirm("操作当前可见窗口", xy=xy)
     if name in ("click_point", "click_control"):
         button = args.get("button", "left")
+        modifiers = args.get("modifiers")
+        if modifiers is not None and (modifiers not in ("ctrl", "shift") or button != "left"):
+            raise ValueError("修饰键只用于左键单击加选，可选 ctrl 或 shift")
         await perform(
             turn,
             "click",
             xy,
             button=button if button in ("right", "middle") else "left",
             count=2 if button == "double" else 1,
+            **({"modifiers": modifiers} if modifiers else {}),
             **({"hint": elem} if elem and elem.get("runtime_id") else {}),
         )
+        if modifiers:
+            return f"已按住 {modifiers} 点击，请从画面核对选中项。"
         return "系统鼠标已点击，请核对实际界面变化。"
     if name == "scroll":
         await perform(turn, "scroll", xy, steps=args["steps"])
@@ -1073,8 +1079,30 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
         return verified
     except ValueError as exc:
         if started:
-            raise InterruptedError("输入焦点或内容已变化，后续按键已停止，未重复输入") from exc
+            if stale() or r.worker_stopped(turn, abort):
+                raise InterruptedError("输入焦点或内容已变化，后续按键已停止，未重复输入") from exc
+            raise PartialInput(
+                "文字已输入，但回读与预期不一致（可能插入到了原有内容中）或焦点已移走；"
+                "未按回车，也未重发。请按最新画面核对该输入框，需要整体改写时用 mode='replace'。"
+            ) from exc
         raise
+
+
+async def _has_focus(win, elem):
+    rid = (elem or {}).get("runtime_id")
+    if not rid:
+        return False
+    try:
+        return await asyncio.to_thread(_check_key_focus, win) == tuple(rid)
+    except (ValueError, OSError):
+        return False
+
+
+class PartialInput(ValueError):
+    """Some text was typed into the verified field but the result is not what was asked.
+
+    Nothing is re-sent or submitted. The step fails, the task goes on from a fresh view.
+    """
 
 
 async def keyboard_action(turn, name, args, elem):
@@ -1131,9 +1159,12 @@ async def keyboard_action(turn, name, args, elem):
         ):
             raise ValueError("请从当前画面选择普通输入框，或直接传输入框坐标 x,y")
         elem = await _into_view(turn, elem, turn.rectangle)
-        await perform(turn, "click", (elem["x"], elem["y"]), hint=elem)
-        await asyncio.sleep(0.05)
-        clicked_focus = True
+        # A click into a field that already has the focus only moves the caret and drops
+        # its selection (an in-place rename box selects the old name: typing replaces it).
+        if not await _has_focus(win, elem):
+            await perform(turn, "click", (elem["x"], elem["y"]), hint=elem)
+            await asyncio.sleep(0.05)
+            clicked_focus = True
     elif "x" in args and "y" in args:
         rect = turn.rectangle
         if not rect:
@@ -1172,11 +1203,17 @@ async def keyboard_action(turn, name, args, elem):
     if hasattr(r.screen, "window"):
         r.screen.window.previous = None
     r.io.last_value_verified = verified
+    if name != "write_text":
+        # Keys (Tab, F2, Enter, shortcuts) move the focus: a recent click no longer tells
+        # where typing lands, so the next write must find a real editable focus.
+        turn._clicked_focus = None
     if name == "write_text":
         turn.last_write = (h, None, args["text"])
         suffix = "，已按回车，请核对结果" if args.get("submit") == "enter" else ""
         return ("内容已核实" if verified else "已在原窗口输入，请从界面核对文字") + suffix
     if clip == "paste":
+        if not getattr(turn, "_pasted_clipboard", False):
+            return "已粘贴本轮剪切或复制的内容，请从画面核对结果后继续。"
         return "已向原编辑区发出粘贴按键，未读取剪贴板内容或提交。"
     if clip in ("copy", "cut"):
         if getattr(turn, "_copied_stamp", None):

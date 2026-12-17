@@ -249,12 +249,34 @@ def test_clipboard_copy_and_paste_only_observe_sequence_not_contents(turn, monke
         )
 
     assert not run("ctrl+c") and turn._copied_stamp == 6
+    # The turn's own copy: no user clipboard data, the task may go on afterwards.
+    assert not run("ctrl+v") and not getattr(turn, "_pasted_clipboard", False)
+    assert turn._pasted_stamps == {6}
+    with pytest.raises(ValueError):
+        run("ctrl+v")  # never the same content twice
+    assert sent == ["ctrl+c", "ctrl+v"]
+
+
+def test_pasting_the_users_clipboard_still_ends_editing(turn, monkeypatch):
+    turn.text = "把剪贴板内容粘贴进去"
+    monkeypatch.setattr(kb, "clipboard_sequence", lambda: 9)
+    sent = []
+
+    def run(chord):
+        return kb.dispatch_chords(
+            turn,
+            WIN,
+            {"keys": chord, "_clip_stamp": 9},
+            NS(press=sent.append),
+            Mock(),
+            lambda _: TOKEN,
+            lambda _: (TOKEN, False),
+        )
+
     assert not run("ctrl+v") and turn._pasted_clipboard
     with pytest.raises(ValueError):
-        run("ctrl+v")
-    with pytest.raises(ValueError):
         run("enter")
-    assert sent == ["ctrl+c", "ctrl+v"]
+    assert sent == ["ctrl+v"]
 
 
 @pytest.mark.parametrize("problem", ["revised", "replaced", "focus", "copy_failed", "empty"])

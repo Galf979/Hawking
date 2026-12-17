@@ -40,6 +40,12 @@ _INPUTS = {
 }
 _MULTILINE_HEIGHT = 96  # physical pixels, about three lines; used when no aria hint exists
 _LABELLED_FIELDS = {"ComboBox", "Spinner", "Slider", "DataItem"}  # never free-text Edit fields
+# Standard UI field names (never personal data) that tell a native app's boxes apart.
+_UI_FIELD = re.compile(
+    r"^(?:名称框|编辑栏|公式栏|地址栏|地址和搜索栏|搜索|搜索框|查找|查找内容|替换为|筛选|文件名|Name Box|Formula Bar|Address|Address and search bar|Search|Search box|Find|Find what|Replace with|File name)"
+    r"(?:\s*[:：].*)?$",
+    re.I,
+)
 _PRIVATE_LABEL = re.compile(r"https?://|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)")
 _SECRET = re.compile(r"\b(?:sk-|ark-|bearer\s+)\S{6,}|(?:token|password|api[_ -]?key)\s*[:=]", re.I)
 
@@ -417,6 +423,22 @@ def _runtime_id(node, library):
     return None
 
 
+def _row_cell(role, parent_roles, node):
+    """A native list row's cell (file name, date, size): the row itself is the target.
+
+    Explorer exposes each column of a row as an Edit. Listing them hides the row (its center
+    lands on a cell) and shows a dozen identical "输入框". An in-place rename box has the
+    focus and stays listed; inputs inside a web page's list items are real inputs.
+    """
+    return (
+        role == "Edit"
+        and bool(parent_roles)
+        and parent_roles[-1] in ("ListItem", "TreeItem", "DataItem")
+        and "Document" not in parent_roles
+        and not node.CachedHasKeyboardFocus
+    )
+
+
 def _inspect(api, library, hwnd, rect, limit, *, tree=None):
     root, kinds = tree if tree is not None else _snapshot(api, library, hwnd)
     candidates = []
@@ -432,6 +454,8 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
             continue
         parent_roles = [r for _, r in path[:-1]]
         if any(r in ("Edit", "ComboBox", "Spinner") for r in parent_roles):
+            continue
+        if _row_cell(role, parent_roles, node):
             continue
         if role == "Text" and any(
             r in ("Document", "DataItem", "Canvas", *_LABELED) for r in parent_roles
@@ -469,6 +493,13 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
                 continue
             if not name or (role == "Text" and len(name) > 32):
                 continue
+        elif role == "Edit" and "Document" not in parent_roles:
+            try:
+                ui_name = _label(node)
+            except _UI_ERROR:
+                ui_name = ""
+            if _UI_FIELD.match(ui_name):
+                label = ui_name.split(":")[0].split("：")[0].strip()
         elif role in _LABELLED_FIELDS and "Document" in parent_roles:
             # A web dropdown's own label ("城市", "场次") or a table cell's text, as printed on
             # the page. Free-text fields and native app inputs stay generic. `name` stays generic:
@@ -482,6 +513,8 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
         hint = {"role": role.lower(), "name": name, "x": x, "y": y}
         if role == "Edit" and _multiline(node, box):
             hint["multiline"] = True  # a textarea: an editor, like a document
+        if role in _INPUTS and node.CachedHasKeyboardFocus:
+            hint["focused"] = True  # where typing lands now (e.g. an in-place rename box)
         if role in ("CheckBox", "RadioButton") and (state := _checked(node, library)) is not None:
             hint["checked"] = state  # a tiny tick is often invisible in a frame diff
         if label and label != name and len(label) <= 48:
@@ -709,7 +742,11 @@ def _focused_field(api, lib, hwnd):
         cursor = walker.GetParentElement(cursor)
     if not inside:
         return None
-    return {"role": role.lower(), "parent": names.get(parent.CurrentControlType, "").lower() if parent else ""}
+    return {
+        "role": role.lower(),
+        "parent": names.get(parent.CurrentControlType, "").lower() if parent else "",
+        "runtime_id": list(node.GetRuntimeId() or ()),  # identity only; never shown to the model
+    }
 
 
 def toggle_control(hwnd: int, hint: dict) -> bool:

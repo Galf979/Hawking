@@ -79,6 +79,47 @@ def install_trace(sink):
     planner.request_json = traced
 
 
+def install_script(path):
+    """Replay fixed decisions instead of asking the model, to debug the input layer deterministically.
+
+    The file is a JSON list of planner replies. "id": "@focused" picks the control the observation
+    marks as focused. Non-decision requests (intent, conversation) still go to the real model.
+    """
+    from galfdesk import planner
+
+    steps = json.loads(Path(path).read_text(encoding="utf-8"))
+    original = planner.request_json
+
+    async def scripted(system, payload, jpeg, *args, **kwargs):
+        view = payload.get("view")
+        if not isinstance(view, dict):
+            return await original(system, payload, jpeg, *args, **kwargs)
+        if not steps:
+            return {"name": "stop", "arguments": {"summary": "脚本已执行完"}}
+        step = json.loads(json.dumps(steps.pop(0)))
+        for call in [step, *step.get("actions", [])]:
+            arguments = call.get("arguments") or {}
+            ref = arguments.get("id")
+            if isinstance(ref, str) and ref.startswith("@"):
+                controls = view.get("controls") or []
+                if ref == "@focused":
+                    found = [c.get("id") for c in controls if c.get("focused")]
+                else:  # "@role:name" picks the first control of that role with exactly that name
+                    role, _, label = ref[1:].partition(":")
+                    found = [
+                        c.get("id")
+                        for c in controls
+                        if c.get("role") == role and label in (c.get("name"), c.get("label"))
+                    ]
+                if found:
+                    arguments["id"] = found[0]
+                else:
+                    arguments.pop("id")
+        return step
+
+    planner.request_json = scripted
+
+
 async def run_one(scenario, args):
     from galfdesk.diagnostics import Recorder
     from galfdesk.island import _KeyboardFallback
@@ -229,6 +270,8 @@ async def main_async(args):
     if unknown:
         raise SystemExit(f"未知场景: {unknown}. 可选: {list(SCENARIOS)}")
     RESULTS.mkdir(parents=True, exist_ok=True)
+    if args.script:
+        install_script(args.script)
     rows = []
     for round_ in range(args.repeat):
         for name in names:
@@ -275,6 +318,7 @@ def main():
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--trace", action="store_true", help="记录每次规划决策的反馈与模型回答")
     parser.add_argument("--pointer", default="system", choices=("system", "background"))
+    parser.add_argument("--script", help="用 JSON 文件里的固定决策代替模型（调试输入层）")
     parser.add_argument("--idle", type=float, default=15.0, help="系统鼠标模式下，开始前需要的用户空闲秒数")
     args = parser.parse_args()
     app = QApplication([])

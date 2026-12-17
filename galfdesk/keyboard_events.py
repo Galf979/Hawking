@@ -240,6 +240,8 @@ def dispatch_chords(turn, win, args, device, check, focus, editor):
                 # this turn cut or copied itself (files in a folder view, cells) may be pasted
                 # wherever the verified window's focus is, e.g. Explorer's item list.
                 own = stamp is not None and getattr(turn, "_copied_stamp", None) == stamp
+                if action == "paste" and own and stamp in getattr(turn, "_pasted_stamps", ()):
+                    raise ValueError("这份剪切或复制的内容已经粘贴过，未重复粘贴")
                 if action == "paste" and not own:
                     target, _ = editor(win)
                     if target != token:
@@ -253,7 +255,11 @@ def dispatch_chords(turn, win, args, device, check, focus, editor):
                 raise ValueError("剪贴板在按键前发生变化，未操作")
             check()
             if chord in _CLIP:
-                if action == "paste":
+                if action == "paste" and own:
+                    # This turn's own cut/copy (files, cells, text it read): no user clipboard
+                    # data leaves, so the task may go on (e.g. back to the parent folder).
+                    turn._pasted_stamps = {*getattr(turn, "_pasted_stamps", ()), stamp}
+                elif action == "paste":
                     turn._pasted_clipboard = True
                 else:
                     turn._copy_attempted = True

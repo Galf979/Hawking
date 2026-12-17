@@ -388,6 +388,9 @@ class Controller:
             and getattr(getattr(t, "runtime", None), "system_pointer", False) is True
         ):
             return identity(t), ("xy", args["x"] // 35, args["y"] // 35)
+        focus = getattr(t, "focus_rid", None)
+        if args and "text" in args and "x" not in args and t.target and isinstance(focus, tuple) and focus:
+            return identity(t), focus  # typing into the observed focused field
         return None
 
     def can_correct(self, number):

@@ -806,7 +806,7 @@ class VirtualTurn(DesktopTurn):
                     **({"label": e["label"][:48]} if e.get("label") else {}),
                     "parent": e.get("parent", ""),
                     **({"region": "网页正文"} if e.get("in_document") else {}),
-                    **({k: e[k] for k in ("selected", "checked", "offscreen", "nearby", "public_target") if k in e}),
+                    **({k: e[k] for k in ("selected", "checked", "focused", "offscreen", "nearby", "public_target") if k in e}),
                     "xy": normal(vis.rect, e["x"], e["y"]),
                 }
                 for i, e in self.elements.items()
@@ -839,7 +839,10 @@ class VirtualTurn(DesktopTurn):
                     focus = await r.ui_query(accessibility.focused_field, self.target["hwnd"])
                 except (ValueError, OSError, *accessibility._UI_ERROR):
                     focus = None  # e.g. Excel refuses automation while a cell is edited
+                self.focus_rid = None
                 if focus:
+                    # Lets the duplicate guards tell one id-less write from another field's.
+                    self.focus_rid = tuple(focus.pop("runtime_id", ()) or ()) or None
                     view["focus"] = focus
             if self.target and self.rectangle and not receipt_only and page_pen.observe:
                 if canvas := await page_pen.observe(self):
@@ -1506,6 +1509,7 @@ class VirtualTurn(DesktopTurn):
         if (
             name == "click_control"
             and elem
+            and not a.get("modifiers")
             and elem.get("role") in ("checkbox", "radiobutton")
             and elem.get("runtime_id")
             and not elem.get("offscreen")
@@ -1532,10 +1536,13 @@ class VirtualTurn(DesktopTurn):
                 elem["editable"] = True  # a search box: fall through to typing
         if r.system_pointer and name == "pointer_gesture":
             return await pointer_events.execute(self, a)
+        if name in ("click_control", "click_point") and a.get("modifiers") and not r.system_pointer:
+            raise ValueError("后台模式不支持按住修饰键点击，请逐项处理或用键盘选择")
         if r.system_pointer and name == "click_point" and a.get("button", "left") == "left":
             snapped = self.snap_point(a)
             if snapped is not None:
-                name, a, elem = "click_control", {"id": snapped, "button": "left"}, self.elements[snapped]
+                extra = {"modifiers": a["modifiers"]} if a.get("modifiers") else {}
+                name, a, elem = "click_control", {"id": snapped, "button": "left", **extra}, self.elements[snapped]
         if r.system_pointer and name in screen_input.POINTER:
             return await screen_input.pointer_action(self, name, a, elem)
         if (

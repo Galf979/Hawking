@@ -28,6 +28,7 @@ NUM = "integer"
 POS = {"x": prop("全图横坐标 0..1000", kind=NUM), "y": prop("全图纵坐标 0..1000", kind=NUM)}
 BUTTON = prop("默认 left 单击", ["left", "right", "double"])
 ELEMENT = prop("当前控件的整数 id", kind=NUM)
+MODIFIERS = prop("可选：按住 ctrl 逐个加选、shift 连选，点击后自动释放（仅系统鼠标）", ["ctrl", "shift"])
 DESKTOP_TOOLS = [
     function("observe", "重新观察当前屏幕和控件表；等待加载时使用"),
     function("focus_window", "切换到窗口列表中的窗口", {"window": prop("窗口编号 id", kind=NUM)}),
@@ -36,8 +37,18 @@ DESKTOP_TOOLS = [
         "按应用名称启动已安装程序，如记事本、计算器、文件资源管理器、画图或开始菜单应用",
         {"name": prop("本机应用名，不可传命令、网址、参数或文件路径")},
     ),
-    function("click_control", "按控件编号点击", {"id": ELEMENT, "button": BUTTON}, optional=["button"]),
-    function("click_point", "按全图归一化坐标点击", {**POS, "button": BUTTON}, optional=["button"]),
+    function(
+        "click_control",
+        "按控件编号点击",
+        {"id": ELEMENT, "button": BUTTON, "modifiers": MODIFIERS},
+        optional=["button", "modifiers"],
+    ),
+    function(
+        "click_point",
+        "按全图归一化坐标点击",
+        {**POS, "button": BUTTON, "modifiers": MODIFIERS},
+        optional=["button", "modifiers"],
+    ),
     function("move", "移动鼠标指针至全图坐标", POS),
     function("drag", "在同一窗口内按住左键拖动", {**POS, "end_x": POS["x"], "end_y": POS["y"]}),
     function(
@@ -579,7 +590,10 @@ class DesktopTurn(BaseTurn):
         except ValueError as exc:
             message = str(exc)
         except InterruptedError as exc:
-            raise ProtocolFailure("用户接管或目标已改变，操作已停止") from exc
+            reason = str(exc).strip()
+            raise ProtocolFailure(
+                "用户接管或目标已改变，操作已停止" + (f"（{reason[:60]}）" if reason else "")
+            ) from exc
         except OSError as exc:
             raise ProtocolFailure("Windows 未能执行输入，请检查窗口权限") from exc
         self.check()
