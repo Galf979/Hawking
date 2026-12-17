@@ -530,3 +530,17 @@ async def test_a_refused_repeat_key_does_not_ban_other_keys(session):
         pass
     keys = [args.get("keys") for name, args in turn.sent if name == "press"]
     assert keys == ["f2", "esc"]
+
+
+@pytest.mark.asyncio
+async def test_a_selection_edit_typed_into_the_focused_editor_is_allowed(session):
+    turn, response = session
+    turn.focus_rid = (42, 1)  # the view marked the document editor as focused
+    response.side_effect = [
+        step("write_text", id=1, text="苹果\n香蕉\n牛奶", mode="insert"),
+        step("write_text", text="酸奶"),  # typed over a selection, no id
+        step("write_text", text="酸奶"),  # an exact repeat stays refused
+        step("finish", summary="已改好"),
+    ]
+    await planner.Planner("写清单再把牛奶改成酸奶").continue_task(turn)
+    assert texts(turn) == ["苹果\n香蕉\n牛奶", "酸奶"]

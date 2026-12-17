@@ -489,9 +489,22 @@ def _repeatable(turn, name, args, before, again=False):
     return False
 
 
+def focused_node(turn, args):
+    """The observed control an id-less write types into: the one the view marked focused."""
+    if type(args.get("id")) is int:
+        return turn.elements.get(args["id"])
+    focus = getattr(turn, "focus_rid", None)
+    if "x" in args or not isinstance(focus, tuple) or not focus:
+        return None
+    return next(
+        (e for e in turn.elements.values() if e.get("runtime_id") and tuple(e["runtime_id"]) == focus),
+        None,
+    )
+
+
 def _editor(turn, args):
     """A document or multi-line box (editor, textarea) where distinct writes are normal editing."""
-    node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
+    node = focused_node(turn, args)
     return bool(node and node.get("runtime_id") and is_editor(node))
 
 

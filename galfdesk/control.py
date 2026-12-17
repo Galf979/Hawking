@@ -399,9 +399,9 @@ class Controller:
 
     def _editor_edit(self, number, args):
         """A different write to a document editor is normal editing, not a duplicate input."""
-        from .planner import is_editor
+        from .planner import focused_node, is_editor
 
-        item = self.t.elements.get(number) or {} if number is not None else {}
+        item = focused_node(self.t, {**args, **({"id": number} if number is not None else {})}) or {}
         edit = (args.get("text"), args.get("mode") or "insert")
         return (
             is_editor(item)
@@ -1085,9 +1085,9 @@ class Controller:
             self.edits[self.write_target] = (
                 args["text"] if proof and args.get("mode") == "replace" else None
             )
-            from .planner import is_editor
+            from .planner import focused_node, is_editor
 
-            if is_editor(t.elements.get(args.get("id")) or {}):
+            if is_editor(focused_node(t, args) or {}):
                 self.editor_texts.setdefault(self.write_target, set()).add(
                     (args.get("text"), args.get("mode") or "insert")
                 )
