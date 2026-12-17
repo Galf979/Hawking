@@ -135,3 +135,39 @@ def test_a_failure_that_sent_nothing_is_not_uncertain():
     assert not planner._ambiguous("焦点不在表格单元格，未输入")
     assert planner._ambiguous("已派发点击，结果未确认")
     assert planner._ambiguous("目标应用未及时响应，可能已生效")
+
+
+def test_the_active_spreadsheet_cell_reports_only_its_address(monkeypatch):
+    cell = NS(
+        CurrentIsPassword=False,
+        CurrentIsEnabled=True,
+        CurrentProcessId=7,
+        CurrentControlType=50029,
+        CurrentClassName="XLSpreadsheetCell",
+        CurrentName="D12",
+        GetRuntimeId=lambda: (42, 12),
+    )
+    api = NS(GetFocusedElement=lambda: cell, ElementFromHandle=lambda h: NS(CurrentProcessId=7))
+    lib = NS(**{f"UIA_{n}ControlTypeId": i for i, n in enumerate(accessibility._TYPES, 50000)})
+    monkeypatch.setattr(accessibility, "_app_pids", lambda hwnd, pid: {7})
+    assert accessibility._focused_field(api, lib, 1) == {"role": "cell", "address": "D12", "runtime_id": [42, 12]}
+    cell.CurrentName = "合计 1385"  # never a value, only an address
+    assert accessibility._focused_field(api, lib, 1) is None
+
+
+def test_name_box_and_search_box_get_standard_labels():
+    for name in ("名称框", "Name Box", "Microsoft 搜索", "编辑栏"):
+        assert accessibility._UI_FIELD.match(name), name
+    for name in ("字体", "张三", "发送给 李四"):
+        assert not accessibility._UI_FIELD.match(name), name
+
+
+def test_a_block_that_loses_the_grid_midway_reports_what_landed(monkeypatch):
+    checks = iter([True, False] + [False] * 40)
+    monkeypatch.setattr(si.accessibility, "_query", lambda fn, *a: next(checks))
+    monkeypatch.setattr(si, "time", NS(sleep=lambda _: None))
+    keys = []
+    device = NS(press=lambda k: keys.append(k), type_text=lambda t: keys.append(t))
+    with pytest.raises(si.PartialInput, match="前 1 行"):
+        si._grid_text({"hwnd": 1}, "甲\t1\n乙\t2\n", device, lambda: None)
+    assert keys == ["甲", "tab", "1", "enter"]

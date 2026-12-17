@@ -1069,6 +1069,18 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
     multiline = "\n" in text or "\t" in text
     if multiline and args.get("submit") == "enter":
         raise ValueError("多行或制表符文本不自动提交")
+    try:
+        grid = accessibility._query(_grid_cell, win)
+    except (accessibility.comtypes.COMError, OSError, ValueError):
+        grid = False  # a cell still being edited refuses automation; the field path decides
+    if grid:
+        # The active cell of a spreadsheet: values typed, Tab between columns, Enter commits
+        # each row, so no cell is left in edit mode. Single values take the same path.
+        device._guard()
+        check()
+        result = _grid_text(win, text, device, check)
+        check()
+        return result
     expected = (elem or {}).get("runtime_id") if "id" in args else None
     click = getattr(turn, "_clicked_focus", None)
     location = (

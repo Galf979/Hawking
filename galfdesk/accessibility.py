@@ -42,10 +42,14 @@ _MULTILINE_HEIGHT = 96  # physical pixels, about three lines; used when no aria 
 _LABELLED_FIELDS = {"ComboBox", "Spinner", "Slider", "DataItem"}  # never free-text Edit fields
 # Standard UI field names (never personal data) that tell a native app's boxes apart.
 _UI_FIELD = re.compile(
-    r"^(?:名称框|编辑栏|公式栏|地址栏|地址和搜索栏|搜索|搜索框|查找|查找内容|替换为|筛选|文件名|Name Box|Formula Bar|Address|Address and search bar|Search|Search box|Find|Find what|Replace with|File name)"
+    r"^(?:Microsoft\s*)?(?:名称框|编辑栏|公式栏|地址栏|地址和搜索栏|搜索|搜索框|查找|查找内容|替换为|筛选|文件名|"
+    r"Name Box|Formula Bar|Address|Address and search bar|Search|Search box|Find|Find what|Replace with|File name)"
     r"(?:\s*[:：].*)?$",
     re.I,
 )
+# A spreadsheet cell reports only its address ("D12"), never its contents.
+_GRID_CELL_CLASSES = frozenset({"XLSpreadsheetCell"})
+_CELL_ADDRESS = re.compile(r"^[A-Z]{1,3}[1-9][0-9]{0,6}$")
 _PRIVATE_LABEL = re.compile(r"https?://|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)")
 _SECRET = re.compile(r"\b(?:sk-|ark-|bearer\s+)\S{6,}|(?:token|password|api[_ -]?key)\s*[:=]", re.I)
 
@@ -493,13 +497,13 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
                 continue
             if not name or (role == "Text" and len(name) > 32):
                 continue
-        elif role == "Edit" and "Document" not in parent_roles:
+        elif role in ("Edit", "ComboBox") and "Document" not in parent_roles:
             try:
                 ui_name = _label(node)
             except _UI_ERROR:
                 ui_name = ""
             if _UI_FIELD.match(ui_name):
-                label = ui_name.split(":")[0].split("：")[0].strip()
+                label = re.sub(r"^Microsoft\s*", "", ui_name.split(":")[0].split("：")[0].strip(), flags=re.I)
         elif role in _LABELLED_FIELDS and "Document" in parent_roles:
             # A web dropdown's own label ("城市", "场次") or a table cell's text, as printed on
             # the page. Free-text fields and native app inputs stay generic. `name` stays generic:
@@ -735,7 +739,13 @@ def _focused_field(api, lib, hwnd):
         return None
     names = {getattr(lib, "UIA_" + n + "ControlTypeId"): n for n in _TYPES}
     role = names.get(node.CurrentControlType, "")
-    if role not in ("Edit", "Document", "ComboBox") or _SENSITIVE.search(node.CurrentClassName or ""):
+    klass = node.CurrentClassName or ""
+    if klass in _GRID_CELL_CLASSES:
+        address = (node.CurrentName or "").strip()
+        if _CELL_ADDRESS.match(address):
+            return {"role": "cell", "address": address, "runtime_id": list(node.GetRuntimeId() or ())}
+        return None
+    if role not in ("Edit", "Document", "ComboBox") or _SENSITIVE.search(klass):
         return None
     walker = api.RawViewWalker
     parent = walker.GetParentElement(node)
