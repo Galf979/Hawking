@@ -323,3 +323,25 @@ def test_ocr_text_joins_cjk_characters():
 
     assert perception._safe("加 入 购 物 车") == "加入购物车"
     assert perception._safe("Air 3 降 噪 无 线 耳 机") == "Air 3 降噪无线耳机"
+
+
+@pytest.mark.asyncio
+async def test_ui_reads_wait_while_keys_are_landing():
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from galfdesk.desktop import DesktopRuntime
+
+    order = []
+    me = NS(inspector=ThreadPoolExecutor(max_workers=1), input_idle=asyncio.Event())
+
+    async def typing():
+        await asyncio.sleep(0.05)
+        order.append("typed")
+        me.input_idle.set()
+
+    task = asyncio.create_task(typing())
+    await DesktopRuntime.ui_query(me, lambda: order.append("read"))
+    await task
+    me.inspector.shutdown()
+    assert order == ["typed", "read"]

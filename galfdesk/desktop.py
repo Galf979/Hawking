@@ -676,6 +676,14 @@ class DesktopRuntime(Runtime):
             self.notify("stopped", "已交还手动控制，请给出下一条指令")
 
     async def ui_query(self, fn, *args):
+        idle = getattr(self, "input_idle", None)
+        if idle is not None and not idle.is_set():
+            # Never read an application's tree while our own keystrokes are landing in it:
+            # Excel stopped answering for minutes when prefetches ran during cell entry.
+            try:
+                await asyncio.wait_for(idle.wait(), 3.0)
+            except TimeoutError:
+                pass
         return await asyncio.get_running_loop().run_in_executor(self.inspector, fn, *args)
 
     async def inject(self, turn, fn, *args, focus=None):

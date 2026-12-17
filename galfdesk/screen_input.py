@@ -1320,12 +1320,17 @@ async def keyboard_action(turn, name, args, elem):
     turn.dispatch_check()
     r.io.last_value_verified = False
     abort = threading.Event()
+    idle = getattr(r, "input_idle", None)
+    if idle is None:
+        idle = r.input_idle = asyncio.Event()
+    idle.clear()  # UI reads wait while these keys land (see DesktopRuntime.ui_query)
     try:
         verified = await asyncio.get_running_loop().run_in_executor(
             r.operator, _keys, turn, dict(win), elem, args, revision, abort, clicked_focus
         )
     finally:
         abort.set()
+        idle.set()
     turn.check()
     turn.system_inputs = getattr(turn, "system_inputs", 0) + 1
     turn.dispatched_at = time.perf_counter()
