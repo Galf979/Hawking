@@ -340,6 +340,13 @@ def _walk(root, kinds, *, point=None, masked=None, offscreen=None):
                             parents[-1][0].CachedClassName == root.CachedClassName
                             and any(parent.CachedClassName == "BrowserView" for parent, _ in parents)
                         )
+                        # Edge's split-view layout: MultiContentsView / View / render widget.
+                        # After some navigations the widget reads disabled with a stale box
+                        # while its document is live; the page vanished from every view.
+                        or (
+                            parents[-1][0].CachedClassName == "View"
+                            and any(parent.CachedClassName == "MultiContentsView" for parent, _ in parents)
+                        )
                     )
                 )
             )

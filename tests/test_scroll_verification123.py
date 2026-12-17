@@ -382,3 +382,18 @@ def test_disabled_node_exception_is_narrow(monkeypatch, bad):
     assert t.desktop.scroll_report is None
     t.provider.Scroll.assert_not_called()
     t.desktop._message.assert_not_called()
+
+
+@pytest.mark.parametrize("split_view", [True, False])
+def test_edge_split_view_renderer_is_a_bridge_only_inside_multicontents(split_view):
+    """Edge: BrowserView / MultiContentsView / View / disabled render widget / live document."""
+    doc = _node("Document")
+    bridge = _node("Pane", "Chrome_RenderWidgetHostHWND", doc)
+    bridge.CachedIsEnabled = bridge.CurrentIsEnabled = False
+    view = _node("Pane", "View", bridge)
+    middle = _node("Pane", "MultiContentsView" if split_view else "SomethingElse", view)
+    browser = _node("Pane", "BrowserView", middle)
+    root = _node("Window", "Chrome_WidgetWin_1", browser)
+    kinds = {r: r for r in ("Window", "Pane", "Document")}
+    seen = [path[-1][0] for path in uia._walk(root, kinds)]
+    assert (doc in seen) is split_view

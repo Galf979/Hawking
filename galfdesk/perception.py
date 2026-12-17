@@ -91,6 +91,10 @@ def read_scope(turn, jpeg, scope):
     )
 
 
+# Windows OCR separates every CJK character with a space ("加 入 购 物 车").
+_CJK_GAP = re.compile(r"(?<=[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef])\s+(?=[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef])")
+
+
 def _safe(value):
     if (
         not isinstance(value, str)
@@ -99,7 +103,7 @@ def _safe(value):
         or contains_key(value)
     ):
         return ""
-    return " ".join(value.split())[:96]
+    return _CJK_GAP.sub("", " ".join(value.split()))[:96]
 
 
 def validate(name, args):

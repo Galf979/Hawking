@@ -316,3 +316,10 @@ async def test_a_page_without_a_tree_is_read_locally(monkeypatch):
         assert await t.page_text_fallback() is None
     finally:
         await r.shutdown()
+
+
+def test_ocr_text_joins_cjk_characters():
+    from galfdesk import perception
+
+    assert perception._safe("加 入 购 物 车") == "加入购物车"
+    assert perception._safe("Air 3 降 噪 无 线 耳 机") == "Air 3 降噪无线耳机"
