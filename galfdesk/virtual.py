@@ -730,6 +730,7 @@ class VirtualTurn(DesktopTurn):
             except Exception:
                 continue
         self.windows = {r.window_number(w): w for w in present[:35]}
+        had_controls = bool(getattr(self, "elements", None))
         self.target = None
         self.elements = {}
         self.rectangle = None
@@ -761,6 +762,17 @@ class VirtualTurn(DesktopTurn):
                         )
                 except (TimeoutError, OSError, RuntimeError, ProtocolFailure):
                     items = []
+                if not items and had_controls and not receipt_only and self.rectangle:
+                    # A window rebuilding its tree (a new folder, a swapped page) reads empty
+                    # for a moment. An empty list makes the model repeat its last step.
+                    await asyncio.sleep(0.25)
+                    try:
+                        items = await asyncio.wait_for(
+                            r.anticipation.controls(r.io.target, vis.rect, self.control_limit),
+                            1.7,
+                        )
+                    except (TimeoutError, OSError, RuntimeError, ProtocolFailure):
+                        items = []
                 if isinstance(items, browser_links.PageRows):
                     page_data = items.page
                     if self.control:

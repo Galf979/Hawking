@@ -596,6 +596,10 @@ class DesktopTurn(BaseTurn):
             ) from exc
         except OSError as exc:
             raise ProtocolFailure("Windows 未能执行输入，请检查窗口权限") from exc
+        except accessibility.comtypes.COMError:
+            # The app refused UI Automation mid-step (busy, a cell being edited). Nothing is
+            # re-sent; the task goes on from a fresh view instead of ending.
+            message = "目标应用暂时没有响应界面查询（可能正忙或仍在编辑），本步未确认、未重发。请观察后再继续"
         self.check()
         self.event("action" if ok else "retry", message)
         self.trail.append((call.name, ok))

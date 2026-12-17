@@ -593,6 +593,10 @@ async def pointer_action(turn, name, args, elem):
         modifiers = args.get("modifiers")
         if modifiers is not None and (modifiers not in ("ctrl", "shift") or button != "left"):
             raise ValueError("修饰键只用于左键单击加选，可选 ctrl 或 shift")
+        clip_button = bool(
+            button == "left" and not modifiers and elem and _CLIP_BUTTON.match(elem.get("name") or "")
+        )
+        before = keyboard_events.clipboard_sequence() if clip_button else None
         await perform(
             turn,
             "click",
@@ -604,6 +608,8 @@ async def pointer_action(turn, name, args, elem):
         )
         if modifiers:
             return f"已按住 {modifiers} 点击，请从画面核对选中项。"
+        if clip_button and await _own_clipboard(turn, before):
+            return "已点击剪切或复制，剪贴板已更新，未读取或记录其内容。"
         return "系统鼠标已点击，请核对实际界面变化。"
     if name == "scroll":
         await perform(turn, "scroll", xy, steps=args["steps"])
@@ -615,6 +621,23 @@ async def pointer_action(turn, name, args, elem):
         await perform(turn, "move", xy)
         return "系统鼠标已移动到指定位置。"
     raise ValueError("未知鼠标动作")
+
+
+# A toolbar or menu Cut/Copy command ("剪切", "复制(C)", "Copy"), not "复制路径".
+_CLIP_BUTTON = re.compile(r"^(?:剪切|复制|cut|copy)\s*(?:$|[(（])", re.I)
+
+
+async def _own_clipboard(turn, before):
+    """A Cut/Copy button this turn clicked changed the clipboard: its content is the turn's own."""
+    for delay in (0.0, 0.03, 0.06, 0.12):
+        if delay:
+            await asyncio.sleep(delay)
+        current = keyboard_events.clipboard_sequence()
+        if current and current != before:
+            turn._copy_attempted = True
+            turn._copied_stamp = current
+            return True
+    return False
 
 
 async def stroke_action(turn, points):
@@ -881,15 +904,24 @@ def _grid_text(win, text, device, check):
     rows = text.split("\n")
     if rows and rows[-1] == "":
         rows.pop()
-    for row in rows:
+    for done, row in enumerate(rows):
         # Queued keystrokes may still be committing the previous row; wait for a cell focus.
-        for _ in range(10):
+        # A busy spreadsheet refuses UI Automation for a moment: that is "not yet", not an error.
+        for _ in range(25):
             check()
-            if accessibility._query(_grid_cell, win):
-                break
+            try:
+                if accessibility._query(_grid_cell, win):
+                    break
+            except (accessibility.comtypes.COMError, OSError):
+                pass
             time.sleep(0.06)
         else:
-            raise InterruptedError("焦点已离开表格单元格，后续输入已停止")
+            if not done:
+                raise ValueError("焦点不在表格单元格，未输入")
+            raise PartialInput(
+                f"已写入前 {done} 行，之后焦点不在表格单元格，剩余 {len(rows) - done} 行未输入，也未重发。"
+                f"请按画面核对，再从第 {done + 1} 行继续。"
+            )
         for column, value in enumerate(row.split("\t")):
             if column:
                 check()
@@ -1013,7 +1045,26 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
             raise InterruptedError
 
     if "keys" in args:
-        return keyboard_events.dispatch_chords(turn, win, args, device, check, _check_key_focus, _field)
+        try:
+            return keyboard_events.dispatch_chords(
+                turn, win, args, device, check, _check_key_focus, _field
+            )
+        except InterruptedError as exc:
+            stopped = (
+                abort.is_set()
+                or not r.armed
+                or r.fence.is_set()
+                or turn.generation != r.generation
+                or turn.speech_revision != revision
+                or r.worker_stopped(turn, abort)
+            )
+            if stopped or "用户" in str(exc):
+                raise  # a revised request, a stop or the user's own input ends the turn
+            # The window reacted to an earlier key of this sequence (a page or folder opened).
+            raise PartialInput(
+                "按键已部分送达，窗口或焦点随之变化（例如已打开或切换页面），剩余按键未发送，也未重放。"
+                "请按最新画面继续。"
+            ) from exc
     text = keyboard_events.validate_text(args["text"])
     multiline = "\n" in text or "\t" in text
     if multiline and args.get("submit") == "enter":
@@ -1048,7 +1099,11 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
     check()
     if multiline:
         device._guard()
-        if accessibility._query(_grid_cell, win):
+        try:
+            grid = accessibility._query(_grid_cell, win)
+        except (accessibility.comtypes.COMError, OSError):
+            raise ValueError("表格正忙或单元格仍在编辑，未输入；请先观察再继续") from None
+        if grid:
             result = _grid_text(win, text, device, check)
         else:
             result = _literal_text(win, rid, text, args.get("mode") == "replace", check)

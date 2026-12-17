@@ -100,3 +100,24 @@ def test_controller_keys_an_id_less_write_by_focus(monkeypatch):
     assert c._field(None, {"text": "年度报告.docx"}) == (("win", 15), (42, 7))
     turn.focus_rid = None
     assert c._field(None, {"text": "年度报告.docx"}) is None
+
+
+def test_cut_and_copy_buttons_are_recognised():
+    for name in ("剪切", "复制", "复制(C)", "Copy", "cut (Ctrl+X)"):
+        assert si._CLIP_BUTTON.match(name), name
+    for name in ("复制路径", "粘贴", "Copy path", "剪切板"):
+        assert not si._CLIP_BUTTON.match(name), name
+
+
+@pytest.mark.asyncio
+async def test_a_cut_button_marks_the_clipboard_as_the_turns_own(monkeypatch):
+    serial = iter([7, 8])
+    monkeypatch.setattr(si.keyboard_events, "clipboard_sequence", lambda: next(serial))
+    turn = NS()
+    assert await si._own_clipboard(turn, 6)
+    assert turn._copied_stamp == 7 and turn._copy_attempted
+
+
+def test_clipboard_receipts_count_as_progress():
+    assert planner._RECEIPT.search("剪贴板已更新，未读取或记录其内容。")
+    assert planner._RECEIPT.search("已粘贴本轮剪切或复制的内容，请从画面核对结果后继续。")

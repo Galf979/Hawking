@@ -365,7 +365,7 @@ def test_spreadsheet_block_is_typed_cell_by_cell(monkeypatch):
 
 def test_spreadsheet_block_stops_when_focus_leaves_the_grid(monkeypatch):
     screen_input, device, keys = _grid(monkeypatch, cells_ok=False)
-    with pytest.raises(InterruptedError):
+    with pytest.raises(ValueError):  # nothing typed: an ordinary step failure
         screen_input._grid_text({"hwnd": 1}, "甲\t1", device, lambda: None)
     assert keys == []
 
