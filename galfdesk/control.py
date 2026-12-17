@@ -396,10 +396,12 @@ class Controller:
 
     def _editor_edit(self, number, args):
         """A different write to a document editor is normal editing, not a duplicate input."""
+        from .planner import is_editor
+
         item = self.t.elements.get(number) or {} if number is not None else {}
         edit = (args.get("text"), args.get("mode") or "insert")
         return (
-            item.get("role") == "document"
+            is_editor(item)
             and self.write_target in self.editor_texts
             and edit not in self.editor_texts[self.write_target]
         )
@@ -1080,7 +1082,9 @@ class Controller:
             self.edits[self.write_target] = (
                 args["text"] if proof and args.get("mode") == "replace" else None
             )
-            if (t.elements.get(args.get("id")) or {}).get("role") == "document":
+            from .planner import is_editor
+
+            if is_editor(t.elements.get(args.get("id")) or {}):
                 self.editor_texts.setdefault(self.write_target, set()).add(
                     (args.get("text"), args.get("mode") or "insert")
                 )

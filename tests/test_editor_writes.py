@@ -229,3 +229,16 @@ def test_move_requests_authorize_one_cut_and_paste(request_text, chord, allowed)
     else:
         with pytest.raises(ValueError):
             keyboard_events.authorize(t, (chord,))
+
+
+@pytest.mark.asyncio
+async def test_textarea_is_an_editor(session):
+    turn, response = session
+    turn.elements[4] = {"runtime_id": [42, 4], "role": "edit", "name": "输入框", "multiline": True}
+    response.side_effect = [
+        step("write_text", id=4, text="苹果\n香蕉\n牛奶", mode="replace"),
+        step("write_text", id=4, text="苹果\n香蕉\n酸奶", mode="replace"),
+        step("finish", summary="已改好"),
+    ]
+    await planner.Planner("写清单再改一行").continue_task(turn)
+    assert texts(turn) == ["苹果\n香蕉\n牛奶", "苹果\n香蕉\n酸奶"]

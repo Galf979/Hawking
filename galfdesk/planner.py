@@ -310,9 +310,13 @@ def _repeatable(turn, name, args, before, again=False):
 
 
 def _editor(turn, args):
-    """A document editor (Notepad, Word) where several distinct writes are normal editing."""
+    """A document or multi-line box (editor, textarea) where distinct writes are normal editing."""
     node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
-    return bool(node and node.get("role") == "document" and node.get("runtime_id"))
+    return bool(node and node.get("runtime_id") and is_editor(node))
+
+
+def is_editor(node):
+    return node.get("role") == "document" or (node.get("role") == "edit" and node.get("multiline") is True)
 
 
 def _control(turn, args):

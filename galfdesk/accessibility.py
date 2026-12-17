@@ -38,6 +38,7 @@ _INPUTS = {
     "Spinner": "数值框",
     "Slider": "滑块",
 }
+_MULTILINE_HEIGHT = 64  # physical pixels; a single-line box is ~30-45 px even at 150%
 _LABELLED_FIELDS = {"ComboBox", "Spinner", "Slider", "DataItem"}  # never free-text Edit fields
 _PRIVATE_LABEL = re.compile(r"https?://|[\w.+-]+@[\w.-]+\.\w+|(?<!\d)1[3-9]\d{9}(?!\d)")
 _SECRET = re.compile(r"\b(?:sk-|ark-|bearer\s+)\S{6,}|(?:token|password|api[_ -]?key)\s*[:=]", re.I)
@@ -456,6 +457,8 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
             if _PRIVATE_LABEL.search(label):
                 label = ""
         hint = {"role": role.lower(), "name": name, "x": x, "y": y}
+        if role == "Edit" and box.bottom - box.top >= _MULTILINE_HEIGHT:
+            hint["multiline"] = True  # a textarea: an editor, like a document
         if label and label != name and len(label) <= 48:
             hint["label"] = label
         if "Document" in parent_roles:

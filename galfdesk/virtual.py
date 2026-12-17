@@ -2347,6 +2347,10 @@ class VirtualRuntime(DesktopRuntime):
             if now - self._last_esc < 0.6:
                 super()._manual(kind)
             self._last_esc = now
+        elif self.system_pointer and kind in ("mouse", "key"):
+            # The agent and the user share the real cursor: the user reaching for it takes over.
+            # Background mode keeps working while the user does something else.
+            super()._manual(kind)
 
     async def inject(self, turn, fn, *args, focus=None):
         turn.check()
