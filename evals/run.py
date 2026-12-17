@@ -15,6 +15,7 @@ Results are appended to evals/results/runs.jsonl.
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 import traceback
@@ -46,6 +47,14 @@ def _timing(turn):
     return keep
 
 
+def _dump_view(view):
+    """EVAL_DUMP_VIEW=path appends every observation the planner saw, one JSON line each."""
+    path = os.environ.get("EVAL_DUMP_VIEW")
+    if path and isinstance(view, dict):
+        with open(path, "a", encoding="utf-8") as fp:
+            fp.write(json.dumps(view, ensure_ascii=False, default=str) + "\n")
+
+
 def install_trace(sink):
     """Record each planner decision: the feedback the model saw and the JSON it returned."""
     from galfdesk import planner
@@ -57,6 +66,7 @@ def install_trace(sink):
 
     async def traced(system, payload, jpeg, *args, **kwargs):
         started = time.perf_counter()
+        await asyncio.to_thread(_dump_view, payload.get("view"))
         entry = {
             "feedback": [_short(f, 220) for f in (payload.get("feedback") or [])][-6:],
             "attempts": [_short(a, 200) for a in (payload.get("attempts") or [])][-3:],
@@ -94,6 +104,8 @@ def install_script(path):
         view = payload.get("view")
         if not isinstance(view, dict):
             return await original(system, payload, jpeg, *args, **kwargs)
+        if not getattr(planner.request_json, "_traced", False):
+            await asyncio.to_thread(_dump_view, view)
         if not steps:
             return {"name": "stop", "arguments": {"summary": "脚本已执行完"}}
         step = json.loads(json.dumps(steps.pop(0)))

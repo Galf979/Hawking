@@ -183,6 +183,15 @@ def parse(call, schema=SPEC):
         or set(spec["required"]) - set(args)
     ):
         raise ValueError("工具参数字段不符合要求")
+    if (
+        call.name == "write_text"
+        and isinstance(args.get("text"), str)
+        and ("\n" in args["text"] or "\t" in args["text"])
+        and args.get("submit") == "enter"
+    ):
+        # A block is never submitted in the same step: drop the flag instead of refusing the
+        # step. Spreadsheet rows commit themselves; a text field just receives the lines.
+        args.pop("submit")
     for k, v in args.items():
         rule = spec["properties"][k]
         if k == "text" and call.name == "write_text" and "key_sequence" in schema:

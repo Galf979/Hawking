@@ -402,8 +402,8 @@ def test_production_schema_delimits_system_and_background():
     assert parse(calls[1], SYSTEM_SCHEMA) == {"keys": "home ctrl+shift+right"}
     assert parse(calls[2], SYSTEM_SCHEMA) == {"text": "甲\t乙\n丙\t丁"}
     assert parse(calls[3], SYSTEM_SCHEMA) == {"keys": "ctrl+shift+home"}
-    with pytest.raises(ValueError):
-        parse(action("write_text", text="甲\t乙", submit="enter"), SYSTEM_SCHEMA)
+    # A block is never submitted in the same step: the flag is dropped, not obeyed.
+    assert parse(action("write_text", text="甲\t乙", submit="enter"), SYSTEM_SCHEMA) == {"text": "甲\t乙"}
     with pytest.raises(ValueError):
         parse(action("clipboard", action="read"), SYSTEM_SCHEMA)
 

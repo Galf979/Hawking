@@ -789,6 +789,7 @@ class VirtualTurn(DesktopTurn):
                 continue
         self.windows = {r.window_number(w): w for w in present[:35]}
         had_controls = bool(getattr(self, "elements", None))
+        had_document = sum(1 for e in (getattr(self, "elements", None) or {}).values() if e.get("in_document"))
         self.target = None
         self.elements = {}
         self.rectangle = None
@@ -820,10 +821,18 @@ class VirtualTurn(DesktopTurn):
                         )
                 except (TimeoutError, OSError, RuntimeError, ProtocolFailure):
                     items = []
-                if not items and had_controls and not receipt_only and self.rectangle:
-                    # A window rebuilding its tree (a new folder, a swapped page) reads empty
-                    # for a moment. An empty list makes the model repeat its last step.
-                    await asyncio.sleep(0.25)
+                def partial(rows):
+                    # A window rebuilding its tree (a new folder) reads empty for a moment; a
+                    # browser that just navigated shows its own toolbar before the page's tree.
+                    return (not rows and had_controls) or (
+                        vis.in_web and had_document >= 8 and sum(1 for i in rows if i.get("in_document")) <= 2
+                    )
+
+                for delay in (0.25, 0.5):
+                    if receipt_only or not self.rectangle or not partial(items):
+                        break
+                    await asyncio.sleep(delay)
+                    r.anticipation.invalidate()  # a speculative read may hold the blank page
                     try:
                         items = await asyncio.wait_for(
                             r.anticipation.controls(r.io.target, vis.rect, self.control_limit),
