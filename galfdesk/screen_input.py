@@ -796,9 +796,57 @@ def _check_key_focus(win):
         return _native_focus(win)
 
 
+# Spreadsheet grid cells. Excel accepts ValuePattern.SetValue on a cell and reads the new text
+# back through UIA, but the cell itself stays empty: a false success. Type into them instead.
+_GRID_CELLS = frozenset({"XLSpreadsheetCell"})
+
+
+def _grid_cell(api, lib, win):
+    """The focused element is a spreadsheet cell of the verified window (not a password)."""
+    node = api.GetFocusedElement()
+    return bool(
+        node
+        and (node.CurrentClassName or "") in _GRID_CELLS
+        and not node.CurrentIsPassword
+        and node.CurrentIsEnabled
+        and _within_window(api, node, win)
+    )
+
+
+def _grid_text(win, text, device, check):
+    """Enter a block into a spreadsheet: values typed, Tab between columns, Enter after a row.
+
+    Every keystroke group re-checks that the focus is still a cell of the same window.
+    Tab and Enter here only move between cells; this path is never used for forms.
+    """
+
+    def guard():
+        check()
+        if not accessibility._query(_grid_cell, win):
+            raise InterruptedError("焦点已离开表格单元格，后续输入已停止")
+
+    rows = text.split("\n")
+    if rows and rows[-1] == "":
+        rows.pop()
+    for row in rows:
+        for column, value in enumerate(row.split("\t")):
+            if column:
+                guard()
+                device.press("tab")
+            for index in range(0, len(value), 32):
+                guard()
+                device.type_text(value[index : index + 32])
+        guard()
+        device.press("enter")
+        time.sleep(0.03)
+    return False  # cells were committed; the observation shows the result
+
+
 def _literal_value(api, lib, win, rid, text, replace, check):
     """Use a focused writable ValuePattern. No Enter, Tab, clipboard or submission."""
     node = api.GetFocusedElement()
+    if node and (node.CurrentClassName or "") in _GRID_CELLS:
+        return None  # never trust a spreadsheet cell's ValuePattern
     if (
         not node
         or tuple(node.GetRuntimeId() or ()) != rid
@@ -931,7 +979,10 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
     check()
     if multiline:
         device._guard()
-        result = _literal_text(win, rid, text, args.get("mode") == "replace", check)
+        if accessibility._query(_grid_cell, win):
+            result = _grid_text(win, text, device, check)
+        else:
+            result = _literal_text(win, rid, text, args.get("mode") == "replace", check)
         check()
         return result
     started = False
@@ -1012,7 +1063,8 @@ async def keyboard_action(turn, name, args, elem):
             )
         )
         if not elem or (
-            elem.get("role") not in ("edit", "combobox", "textbox", "document") and not searchable
+            elem.get("role") not in ("edit", "combobox", "textbox", "document", "spinner")
+            and not searchable
         ):
             raise ValueError("请从当前画面选择普通输入框，或直接传输入框坐标 x,y")
         await perform(turn, "click", (elem["x"], elem["y"]), hint=elem)

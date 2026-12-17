@@ -343,3 +343,28 @@ async def test_top_level_tool_fields_are_hoisted(session):
     await planner.Planner("姓名填王小明").continue_task(turn)
     assert turn.sent[-1] == ("finish", {"summary": "已填写", "evidence": "姓名框为王小明"})
     assert response.await_count == 2
+
+
+def _grid(monkeypatch, cells_ok=True):
+    from galfdesk import screen_input
+
+    keys = []
+    device = NS(press=lambda k: keys.append(("press", k)), type_text=lambda t: keys.append(("type", t)))
+    monkeypatch.setattr(screen_input.accessibility, "_query", lambda fn, *a: cells_ok)
+    return screen_input, device, keys
+
+
+def test_spreadsheet_block_is_typed_cell_by_cell(monkeypatch):
+    screen_input, device, keys = _grid(monkeypatch)
+    screen_input._grid_text({"hwnd": 1}, "星辰科技\t1690\n蓝海物流\t1012\n", device, lambda: None)
+    assert keys == [
+        ("type", "星辰科技"), ("press", "tab"), ("type", "1690"), ("press", "enter"),
+        ("type", "蓝海物流"), ("press", "tab"), ("type", "1012"), ("press", "enter"),
+    ]
+
+
+def test_spreadsheet_block_stops_when_focus_leaves_the_grid(monkeypatch):
+    screen_input, device, keys = _grid(monkeypatch, cells_ok=False)
+    with pytest.raises(InterruptedError):
+        screen_input._grid_text({"hwnd": 1}, "甲\t1", device, lambda: None)
+    assert keys == []
