@@ -1359,6 +1359,9 @@ class VirtualTurn(DesktopTurn):
             )
             else 4.5
         )
+        if name == "write_text" and isinstance(a.get("text"), str):
+            # A block typed into a spreadsheet commits row by row; a busy app needs the time.
+            timeout += min(22.0, 0.8 * a["text"].count("\n"))
         self.event(
             "progress",
             {
@@ -1431,6 +1434,20 @@ class VirtualTurn(DesktopTurn):
                 self.control.location_miss(name, a)
             raise
         except TimeoutError as exc:
+            if name in {
+                "scroll",
+                "pointer_gesture",
+                "key_sequence",
+                "clipboard",
+                "write_text",
+                "click_control",
+                "click_point",
+                "press",
+                "drag",
+            } and self.runtime.model_led:
+                # The worker stops at its next check. The step may have partly happened: the
+                # planner looks once before acting again and never repeats it.
+                raise ValueError("目标应用未及时响应，动作可能已部分生效，未重发。请按最新画面核对后继续。") from exc
             if name in {
                 "scroll",
                 "pointer_gesture",
