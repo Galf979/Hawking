@@ -572,6 +572,8 @@ NOTE_DRAFT = "周一 交周报\n周三开会\n周五 团建\n临时：买咖啡"
 
 def setup_note_edit(ctx):
     ctx.fresh()
+    if ctx.site is None:
+        ctx.site = Site()
     with ctx.site.state.lock:
         ctx.site.state.note = NOTE_DRAFT
     return open_edge(ctx, "/note", "在线记事本")
