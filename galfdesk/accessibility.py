@@ -523,6 +523,17 @@ def _inspect(api, library, hwnd, rect, limit, *, tree=None):
                 label = ""
             if _PRIVATE_LABEL.search(label):
                 label = ""
+        if role == "Edit" and "Document" in parent_roles and not label:
+            # A web text box's own name is never shown (a page may put private text there),
+            # but the <label> element the page ties to it is page text: "姓名", "日期", "备注".
+            # Without it every text box read "输入框" and the model told them apart by place.
+            try:
+                tied = node.CurrentLabeledBy
+                label = _label(tied) if tied else ""
+            except (*_UI_ERROR, AttributeError):
+                label = ""
+            if _PRIVATE_LABEL.search(label):
+                label = ""
         hint = {"role": role.lower(), "name": name, "x": x, "y": y}
         if role == "Edit" and _multiline(node, box):
             hint["multiline"] = True  # a textarea: an editor, like a document

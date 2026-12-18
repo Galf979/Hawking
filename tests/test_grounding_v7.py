@@ -351,3 +351,11 @@ def test_address_bar_is_not_page_input_even_if_focused(monkeypatch):
         a._dispatch(c.api, c.lib, 1, address["x"], address["y"], identity, "错误目标", None)
     a._dispatch(c.api, c.lib, 1, page["x"], page["y"], identity, "用户输入", None)
     assert writes == [((42, 201), "用户输入")]
+
+
+def test_a_web_text_box_shows_the_label_the_page_ties_to_it(monkeypatch):
+    c = chrome_bridge(monkeypatch)
+    c.search.CurrentLabeledBy = NS(CurrentName="姓名")
+    items = a._inspect(c.api, c.lib, 1, (0, 0, 1200, 800), 48)
+    (page,) = [h for h in items if h["role"] == "edit" and h.get("in_document")]
+    assert page.get("label") == "姓名" and "private-" not in str(items)  # its own name stays hidden
