@@ -197,3 +197,20 @@ async def test_a_control_keeps_its_number_across_looks():
         assert {e["name"]: i for i, e in second.items()} == {"草稿.md": 3, "归档": 2}
     finally:
         await r.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_in_a_browser_the_page_is_part_of_a_controls_number():
+    r = VirtualRuntime(Mock(), None, Mock(), allowed={})
+    try:
+        t = VirtualTurn(r, r.generation, text="比价")
+        r.screen.in_web = True
+        button = dict(role="button", name="加入购物车", parent="list", in_document=True)
+        t.target, t.elements = dict(PAGE, title="商城 第1页"), {}
+        first = t._stable_id(dict(button), {})
+        t.target, t.elements = dict(PAGE, title="商城 第2页"), {}
+        second = t._stable_id(dict(button), {})
+        t.target, t.elements = dict(PAGE, title="商城 第1页"), {}
+        assert first != second and t._stable_id(dict(button), {}) == first
+    finally:
+        await r.shutdown()

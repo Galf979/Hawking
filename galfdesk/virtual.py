@@ -706,8 +706,12 @@ class VirtualTurn(DesktopTurn):
         noted "归档 is 36" or planned with an id a few steps ago still means that control;
         renumbering every look had cut files into the wrong folder."""
         ids = self.__dict__.setdefault("_ids", {})
+        in_web = getattr(getattr(self.runtime, "screen", None), "in_web", False) is True
         base = (
             (self.target or {}).get("hwnd", 0),
+            # Inside a browser the page is part of the identity: page 2's first "加入购物车"
+            # is another product than page 1's.
+            (self.target or {}).get("title", "") if in_web else "",
             item.get("role"),
             item.get("name"),
             item.get("label"),
