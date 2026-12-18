@@ -1012,6 +1012,12 @@ class VirtualTurn(DesktopTurn):
                 if focus:
                     # Lets the duplicate guards tell one id-less write from another field's.
                     self.focus_rid = tuple(focus.pop("runtime_id", ()) or ()) or None
+                    if focus.get("role") in ("edit", "document") and focus.get("parent") in (
+                        "list", "listitem", "dataitem", "tree", "treeitem", "datagrid",
+                    ):
+                        # An editor opened inside a list (F2 on a file, in any view) reads as a
+                        # bare document; say what it is, or the model presses F2 again.
+                        focus["in_place"] = True
                     view["focus"] = focus
                 if focus and focus.get("role") == "cell":
                     # The visible cells with their displayed values: rows, totals and the
