@@ -685,6 +685,10 @@ class Controller:
         if name == "write_text":
             number = args.get("id")
             self.write_target = self._field(number, args)
+            from .planner import focused_node, is_editor
+
+            # Decided now: after the write the list is renumbered (the focused field moves).
+            self.write_editor = is_editor(focused_node(t, args) or {})
             if self.unidentified_write or (self.edits and not self.write_target):
                 return self._reject("无法区分前后输入框，需重新定位，不能再次写入。")
             if self.write_target in self.edits and self._editor_edit(number, args):
@@ -1087,9 +1091,7 @@ class Controller:
             self.edits[self.write_target] = (
                 args["text"] if proof and args.get("mode") == "replace" else None
             )
-            from .planner import focused_node, is_editor
-
-            if is_editor(focused_node(t, args) or {}):
+            if getattr(self, "write_editor", False):
                 self.editor_texts.setdefault(self.write_target, set()).add(
                     (args.get("text"), args.get("mode") or "insert")
                 )
