@@ -361,3 +361,44 @@ async def test_multiple_readbacks_use_latest_actual_state_and_order(runtime, mon
     presentation.visibility.return_value = None
     assert not await t.control._native_complete(decision)
     assert not await t.control._native_complete(dict(receipt_plan=["window_state"], remaining=""))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "envelope, calls",
+    [({}, 2), ({"completion": "continue"}, 3), ({"remaining": "保存工作簿"}, 3)],
+)
+async def test_finish_declares_completion_unless_the_envelope_contradicts_it(
+    runtime, monkeypatch, envelope, calls
+):
+    goal = "把编辑器最大化"
+    t = VirtualTurn(runtime, runtime.generation, text=goal)
+    t.snapshot = {"active": "初始窗口", "controls": []}
+    t.recover_view = AsyncMock(return_value=True)
+
+    async def change(action, app):
+        t.target = EDITOR
+        t.window_receipt = action
+        return "编辑器已最大化"
+
+    async def observe():
+        return {"active": (t.target or {}).get("title", "初始窗口"), "user_view": "active" if t.target else None, "controls": []}
+
+    t.change_window = AsyncMock(side_effect=change)
+    t.observe = AsyncMock(side_effect=observe)
+    finish = dict(command("finish", summary="已最大化编辑器", evidence="编辑器状态已核实为最大化"), **envelope)
+    proposals = [
+        dict(
+            command("window_state", app="编辑器", action="maximize"),
+            objective=goal, criteria=["编辑器最大化"], relation="new", remaining="", completion="continue",
+        ),
+        finish,
+        dict(command("finish", summary="已最大化编辑器", evidence="编辑器状态已核实为最大化"), completion="verified"),
+    ]
+    model = AsyncMock(side_effect=proposals)
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(goal).run(t, None)
+    assert t.result["mode"] == "desktop" and model.await_count == calls
+    if calls == 3:  # the refusal names the contradicting field, not "verify everything again"
+        told = json.dumps(model.await_args_list[2].args[1], ensure_ascii=False)
+        assert ("completion" in told or "remaining 还写着" in told) and "逐项核实目标" not in told

@@ -276,3 +276,37 @@ def test_an_applications_modal_dialog_is_an_operable_window(monkeypatch):
     assert not window_ops._modal_dialog(30, 7, "excel.exe")
     wins[10]["enabled"] = True  # a non-modal owned window
     assert not window_ops._modal_dialog(20, 7, "excel.exe")
+
+
+def test_a_box_the_user_asked_to_turn_off_does_not_hold_the_save():
+    request = "在设置页切到通知选项卡，关掉邮件通知，打开短信通知，把免打扰开始时间改成 22:00，然后保存。"
+    assert not planner.wanted_on("邮件通知", request) and planner.wanted_on("短信通知", request)
+    assert not planner.wanted_on("邮件通知", "把邮件通知关掉再保存")
+    assert not planner.wanted_on("Email alerts", "turn off email alerts and save")
+    assert planner.wanted_on("订阅会员通讯", "姓名填李华，勾选订阅会员通讯，最后提交")
+
+
+def test_again_inside_a_tools_arguments_belongs_to_the_decision():
+    cmd = planner._hoist_again({"name": "click_control", "arguments": {"id": 9, "again": True}})
+    assert cmd["again"] is True and cmd["arguments"] == {"id": 9}
+    turn = NS(
+        elements={9: {"role": "button", "name": "保存", "runtime_id": [9]}},
+        target={"title": "设置", "hwnd": 5},
+        snapshot={"active": "设置", "page_title": "设置", "controls": []},
+    )
+    step, queue = planner._split_batch(
+        turn, {"name": "click_control", "actions": [{"name": "click_control", "arguments": {"id": 9, "again": True}}]}
+    )
+    assert step["again"] is True and step["arguments"] == {"id": 9} and queue == []
+
+
+def test_decision_fields_inside_a_tools_arguments_are_hoisted():
+    schema = {"finish": {"properties": {"summary": {}, "evidence": {}}, "required": ["summary"]}}
+    cmd = planner._hoist_again(
+        {"name": "finish", "arguments": {"summary": "已完成", "evidence": "B5 为 1371.25", "completion": "verified"}},
+        schema,
+    )
+    assert cmd["completion"] == "verified" and cmd["arguments"] == {"summary": "已完成", "evidence": "B5 为 1371.25"}
+    # a field the tool itself defines stays where it is
+    own = {"note": {"properties": {"notes": {}}}}
+    assert planner._hoist_again({"name": "note", "arguments": {"notes": "x"}}, own)["arguments"] == {"notes": "x"}

@@ -170,7 +170,19 @@ async def test_coordinate_failure_does_not_poison_same_point_in_new_page(turn, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("already_restricted", [False, True])
+async def test_an_uncertain_write_is_looked_at_once_and_never_replayed(turn, monkeypatch):
+    t = turn
+    write = command("write_text", id=1, text="示例", mode="replace")
+    model = AsyncMock(side_effect=[write, write, command("stop", summary="未确认上一步结果")])
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    # The fence is lifted after a fresh look, so the task can go on; the same write is still refused.
+    assert [n for n, _ in t.trail].count("write_text") == 1
+    assert not t.control.restrict and t.observe.await_count >= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_restricted", [True])
 async def test_uncertain_delivery_cannot_enable_a_second_write(turn, monkeypatch, already_restricted):
     t = turn
     t.control.restrict = already_restricted

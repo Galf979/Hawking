@@ -645,3 +645,38 @@ async def test_a_name_box_takes_a_new_address_each_time(session):
     ]
     await planner.Planner("在 D1 写表头").continue_task(turn)
     assert texts(turn) == ["A2", "D1"]
+
+
+@pytest.mark.asyncio
+async def test_reselecting_an_item_the_view_lost_needs_no_declaration(session):
+    turn, response = session
+    _moving_view(turn, "会议纪要.txt")
+    turn.elements[3]["role"] = "listitem"  # not selected now: the folder was left and re-entered
+    response.side_effect = [step("click_control", id=3), step("click_control", id=3), step("finish", summary="已选中")]
+    await planner.Planner("选中会议纪要.txt").continue_task(turn)
+    assert clicks(turn) == 2
+
+
+@pytest.mark.asyncio
+async def test_ctrl_click_on_a_selected_item_still_needs_a_declaration(session):
+    turn, response = session
+    _moving_view(turn, "会议纪要.txt")
+    turn.elements[3].update(role="listitem", selected=True)
+    response.side_effect = [step("click_control", id=3, modifiers="ctrl")] * 2 + [step("finish", summary="已选中")]
+    await planner.Planner("选中会议纪要.txt").continue_task(turn)
+    assert clicks(turn) == 1
+
+
+def test_a_single_line_field_is_replaced_unless_told_otherwise():
+    turn = NS(elements={
+        6: {"role": "spinner", "name": "数值框", "runtime_id": [6]},
+        7: {"role": "edit", "name": "备注", "multiline": True, "runtime_id": [7]},
+        8: {"role": "document", "name": "正文", "runtime_id": [8]},
+        9: {"role": "edit", "name": "搜索", "runtime_id": [9]},
+    })
+    assert planner._default_mode(turn, "write_text", {"id": 6, "text": "2"})["mode"] == "replace"
+    assert planner._default_mode(turn, "write_text", {"id": 9, "text": "耳机"})["mode"] == "replace"
+    assert "mode" not in planner._default_mode(turn, "write_text", {"id": 7, "text": "自带午餐"})
+    assert "mode" not in planner._default_mode(turn, "write_text", {"id": 8, "text": "第二段"})
+    assert planner._default_mode(turn, "write_text", {"id": 9, "text": "x", "mode": "insert"})["mode"] == "insert"
+    assert "mode" not in planner._default_mode(turn, "write_text", {"text": "=SUM(D2:D11)"})  # a cell

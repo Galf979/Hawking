@@ -1533,7 +1533,7 @@ class VirtualTurn(DesktopTurn):
 
             decided = getattr(self.control, "decision", None)
             again = isinstance(decided, dict) and decided.get("again") is True
-            unticked = unticked_boxes(self, name, a)
+            unticked = unticked_boxes(self, name, a, ids=True)
             view = _view_key(self)
             if unticked and not again and getattr(self, "_submit_paused", None) != view:
                 # The realtime model has no again flag: pause once per view, as before sending.

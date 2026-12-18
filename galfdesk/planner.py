@@ -324,6 +324,36 @@ def _hoist_arguments(cmd, schema):
     return {**cmd, "arguments": fields} if fields else cmd
 
 
+# Fields of the decision itself, never of a tool.
+_ENVELOPE = ("again", "completion", "remaining", "relation", "notes", "objective", "criteria", "check_outcome", "atomic")
+
+
+def _hoist_again(cmd, schema=None):
+    """Decision fields belong to the decision; replies also put them inside the tool's
+    arguments ({"name": "finish", "arguments": {"summary": ..., "completion": "verified"}},
+    {"name": "click_control", "arguments": {"id": 9, "again": true}}). Move the ones the tool
+    does not define, instead of refusing the step as invalid."""
+    args = cmd.get("arguments")
+    if not isinstance(args, dict):
+        return cmd
+    name = cmd.get("name")
+    spec = schema.get(name) if isinstance(schema, dict) and isinstance(name, str) else None
+    own = set((spec or {}).get("properties", {}))
+    moved = [k for k in _ENVELOPE if k in args and k not in own]
+    if not moved:
+        return cmd
+    args = dict(args)
+    cmd = {**cmd, "arguments": args}
+    for key in moved:
+        value = args.pop(key)
+        if key == "again":
+            if value is True:
+                cmd["again"] = True
+        else:
+            cmd.setdefault(key, value)
+    return cmd
+
+
 def _status_only(cmd, toolset):
     """A reply that only reports (remaining/notes/relation, no tool) after "先观察" feedback
     is an observation, not an invalid tool call."""
@@ -373,7 +403,16 @@ def _split_batch(turn, cmd):
         return cmd, []
     shared = {k: v for k, v in cmd.items() if k not in ("actions", "name", "arguments")}
     planned = [
-        {**shared, "name": a["name"], "arguments": dict(a.get("arguments") or {})} for a in steps
+        _hoist_again(
+            {
+                **shared,
+                **({"again": True} if a.get("again") is True else {}),
+                "name": a["name"],
+                "arguments": dict(a.get("arguments") or {}),
+            },
+            getattr(turn, "schema", None),
+        )
+        for a in steps
     ]
     for i, step in enumerate(planned):
         node = step["arguments"].get("id")
@@ -443,21 +482,21 @@ def _submit_review(turn, name, args, cmd, goal=""):
     again=true, lets the submit through."""
     if name not in ("click_control", "click_point") or cmd.get("again") is True:
         return None
-    unticked = unticked_boxes(turn, name, args, f"{goal} {turn_goal(turn)}")
+    unticked = unticked_boxes(turn, name, args, f"{goal} {turn_goal(turn)}", ids=True)
     if not unticked:
         return None
     # Every submit while a box the user named stays unticked needs a decision: the model once
     # answered the pause with an unrelated edit and then submitted, claiming the box ticked.
     return (
-        "未提交。任务里提到、但页面上还没勾选：" + "、".join(unticked[:6]) + "。"
-        "先用 click_control 勾选它们再提交；确属误判、确实不该勾选时，提交决策里加 again=true。"
+        "未提交。任务里提到、但页面上还没勾选：" + "、".join(unticked[:6]) + "（复选框的 checked 状态为准，"
+        "截图里的勾不算）。先用 click_control 点这些 id 勾选，再提交；确属误判、确实不该勾选时，提交决策里加 again=true。"
     )
 
 
 def mentioned(label, request):
     """The user's request names this box: its label, or three characters of it in a row
     ("勾选同意活动须知" names "我已阅读并同意活动须知")."""
-    label, request = str(label or ""), str(request or "")
+    label, request = str(label or "").casefold(), str(request or "").casefold()
     if not label or not request:
         return False
     if label in request:
@@ -465,7 +504,33 @@ def mentioned(label, request):
     return any(label[i : i + 3] in request for i in range(len(label) - 2)) if len(label) >= 4 else False
 
 
-def unticked_boxes(turn, name, args, request=None):
+# Words that ask for a box to be off: before the label ("关掉邮件通知", "不用勾选须知")
+# or right after it ("把邮件通知关掉", "邮件通知不要勾").
+_OFF_BEFORE = re.compile(
+    r"(?:关掉|关闭|关上|关了|取消|去掉|去除|不要|不用|无需|不必|别|停用|禁用|退订"
+    r"|\buncheck|\buntick|\bdisable|\bturn off|\bswitch off|\bclear)\s*(?:勾选|选中|勾上|打勾|勾)?\s*$",
+    re.I,
+)
+_OFF_AFTER = re.compile(r"^\s*(?:也|都)?(?:关掉|关闭|关上|关了|取消|去掉|停用|禁用|不要|不用|别|不勾|不选|\boff\b)", re.I)
+
+
+def wanted_on(label, request):
+    """The request names this box and does not ask for it to be off."""
+    label, request = str(label or "").casefold(), str(request or "").casefold()
+    if not mentioned(label, request):
+        return False
+    pieces = [label] if label in request else [label[i : i + 3] for i in range(len(label) - 2)]
+    for piece in pieces:
+        start = request.find(piece)
+        while start >= 0:
+            before, after = request[max(0, start - 12) : start], request[start + len(piece) : start + len(piece) + 6]
+            if _OFF_BEFORE.search(before) or _OFF_AFTER.search(after):
+                return False
+            start = request.find(piece, start + 1)
+    return True
+
+
+def unticked_boxes(turn, name, args, request=None, *, ids=False):
     """Labels of a web page's unticked checkboxes that the user's request names, when this step
     submits or sends. Boxes the request never mentions are left alone (no pause, no nudge to
     tick an optional subscription)."""
@@ -479,12 +544,12 @@ def unticked_boxes(turn, name, args, request=None):
             str(getattr(turn, k, "") or "") for k in ("original_request", "text", "transcript", "user_request")
         )
     return [
-        str(e.get("label") or e.get("name") or "")[:24]
-        for e in turn.elements.values()
+        (f"id {i} “{str(e.get('label') or e.get('name') or '')[:24]}”" if ids else str(e.get("label") or e.get("name") or "")[:24])
+        for i, e in turn.elements.items()
         if e.get("role") == "checkbox"
         and e.get("checked") is False
         and e.get("in_document")
-        and mentioned(e.get("label") or e.get("name"), request)
+        and wanted_on(e.get("label") or e.get("name"), request)
     ]
 
 
@@ -557,20 +622,29 @@ def _repeatable(turn, name, args, before, again=False):
 
     Switching back to another window is always safe. A plain control or key may repeat only
     when the model declares it (`again`) and the UI has visibly moved on since the last one:
-    calculator keys, next-page arrows, quantity steppers. A repeat while the view is unchanged
-    (effect unknown), a toggle (a second press undoes the first), a submit/send/delete/pay/
-    confirm control, or a submitting or deleting key is still refused.
+    calculator keys, next-page arrows, quantity steppers. Selecting a list or tree item that
+    is not selected now, and copy/cut of the current selection, need no declaration: they
+    restore a state and never double an effect. A repeat while the view is unchanged (effect
+    unknown), a toggle (a second press undoes the first), a submit/send/delete/pay/confirm
+    control, or a submitting or deleting key is still refused.
     """
     if name == "focus_window":
         window = getattr(turn, "windows", {}).get(args.get("window"))
         current = (getattr(turn, "target", None) or {}).get("hwnd")
         return bool(window and current and window.get("hwnd") != current)
-    if not again or before is None or before == _view_key(turn):
+    if before is None or before == _view_key(turn):
         return False
     if name == "click_control":
         node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
         label = " ".join(str(node.get(k) or "") for k in ("name", "label")) if node else ""
-        return bool(node) and not _ONE_SHOT.search(label) and not _TOGGLE.search(label)
+        if not node or _ONE_SHOT.search(label):
+            return False
+        # Selecting (or opening) a list or tree item that is not selected now restores a
+        # selection the view lost (after going into a folder and back); it never doubles an
+        # effect. A ctrl+click on a selected item would unselect it and still needs `again`.
+        if node.get("role") in ("listitem", "treeitem") and not node.get("selected"):
+            return True
+        return again and not _TOGGLE.search(label)
     if name in ("press", "key_sequence"):
         from .keyboard_events import normalize_chord
 
@@ -578,7 +652,9 @@ def _repeatable(turn, name, args, before, again=False):
             chords = [normalize_chord(k) for k in str(args.get("keys", "")).split()]
         except ValueError:
             return False
-        return bool(chords) and not _ONE_SHOT_KEYS.intersection(chords)
+        if chords and set(chords) <= {"ctrl+c", "ctrl+x"}:
+            return True  # copying or cutting the current selection again never doubles anything
+        return again and bool(chords) and not _ONE_SHOT_KEYS.intersection(chords)
     return False
 
 
@@ -612,6 +688,18 @@ def _editor(turn, args):
     """A document or multi-line box (editor, textarea) where distinct writes are normal editing."""
     node = focused_node(turn, args)
     return bool(node and node.get("runtime_id") and is_editor(node))
+
+
+def _default_mode(turn, name, args):
+    """A single-line field holds one value: writing "2" into a quantity box that shows "1"
+    means 2, never 12. Without an explicit mode such a field is replaced; documents and
+    multi-line editors keep typing at the caret, and cells keep their own overwrite check."""
+    if name != "write_text" or args.get("mode") or type(args.get("id")) is not int:
+        return args
+    node = turn.elements.get(args["id"]) or {}
+    if node.get("role") not in ("edit", "combobox", "spinner") or is_editor(node):
+        return args
+    return {**args, "mode": "replace"}
 
 
 def is_editor(node):
@@ -939,13 +1027,17 @@ class Planner:
                 and model_led
                 and getattr(turn, "_plan_restricted", False) is True
                 and getattr(turn, "_restricted_one_shot", True) is False
-                and not (blocked or pending or (controller and controller.restrict))
+                and not (blocked or pending)
             ):
                 # Look once, locally, then let the model judge the fresh view and go on. The
                 # duplicate guards still refuse the same step; one-shot submits never repeat.
+                # The controller's own fence for the same unverified step is lifted with it:
+                # left set, it refused every later write and the finish for the rest of the task.
                 turn.snapshot = await turn.observe()
                 turn.check()
                 turn._plan_restricted = restricted = False
+                if controller:
+                    controller.restrict = False
                 records.append(
                     "上一步结果未确认，已重新观察。先按最新画面核实它是否已生效，再继续；不要重复同一动作。"
                 )
@@ -1324,6 +1416,7 @@ class Planner:
                 cmd, steps = _split_batch(turn, cmd)
                 plan_queue[:] = steps
             cmd = _hoist_arguments(cmd, turn.schema)
+            cmd = _hoist_again(cmd, turn.schema)
             cmd = _alias_arguments(cmd, turn.schema)
             cmd = _status_only(cmd, toolset)
             name = cmd.get("name")
@@ -1337,6 +1430,23 @@ class Planner:
                             "当前页面两次坐标定位失败，没有选出其他可核实入口，未再次点击。"
                         )
                     raise ProtocolFailure("当前页面没有可核实的操作入口，未重试刚才失败的方法。")
+                if (
+                    (pending or restricted or (controller and controller.restrict))
+                    and isinstance(name, str)
+                    and name in turn.schema
+                    and name not in toolset
+                    and name not in ("finish", "answer")
+                    and "observe" in toolset
+                    and isinstance(args, dict)
+                ):
+                    # A real tool held back until the last step's effect is seen: look for the
+                    # model instead of counting a protocol error that ends the task.
+                    turn.snapshot = await turn.observe()
+                    turn.check()
+                    records.append(
+                        f"上一步的结果还没核实，{name} 暂缓执行；已替你观察最新画面。先据此核实上一步是否生效，再决定下一步。"
+                    )
+                    continue
                 if controller and name == "finish" and not controller.need_result:
                     records.append("还没有操作回执，不能 finish。请从 tools 中选择下一步实际动作。")
                 elif controller and direction:
@@ -1394,6 +1504,7 @@ class Planner:
                     args = parse(
                         Call("validate", name, json.dumps(args, ensure_ascii=False)), turn.schema
                     )
+                    args = _default_mode(turn, name, args)
                     if controller:
                         sheet_scope.check(turn, name, args)
                     if (
@@ -1530,7 +1641,7 @@ class Planner:
                     records.append(
                         f"{named}刚才已经执行过，不要再发同一个动作。按最新画面换一种途径继续："
                         "别的控件、键盘快捷键（如 alt+up 返回上一级、esc 关闭弹出层）、坐标或应用专用工具。"
-                        "若画面已变、确需对新的选中项再做一次（如再次剪切），决策里加 again=true。"
+                        "若上次的效果已在画面上出现、确实还要再做一次（如计算器再按一次同一个键），决策里加 again=true。"
                     )
                 if not refreshed and hasattr(turn, "recover_view"):
                     await turn.recover_view(getattr(turn, "last_failure", ""))

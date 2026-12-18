@@ -783,12 +783,17 @@ class Controller:
             if self.need_visual and self.visual_target != identity(t):
                 return self._reject("需回到实际创作窗口核实内容，其他窗口不能作为证据。")
         elif t.runtime.enhance:
-            if (
-                cmd.get("completion") != "verified"
-                or cmd.get("remaining", "")
-                or not args.get("evidence", "").strip()
-            ):
-                return self._reject("请对照本轮原话逐项核实目标。未完成就继续，证据充分后才能结束。")
+            # finish itself declares completion; only a contradicting envelope is refused,
+            # and the refusal names what is missing instead of asking to verify everything again.
+            completion = cmd.get("completion") or ("verified" if not cmd.get("remaining") else None)
+            if cmd.get("remaining", ""):
+                return self._reject(
+                    f"remaining 还写着“{str(cmd['remaining'])[:40]}”。先完成它再结束；已经完成就去掉 remaining。"
+                )
+            if completion != "verified":
+                return self._reject("finish 与 completion 不一致：还没完成就继续操作；全部核实后写 completion=verified。")
+            if not args.get("evidence", "").strip():
+                return self._reject("finish 需要 evidence：写出画面上能逐项核实用户要求的具体内容。")
             if self.need_visual and self.frame_scope != "window":
                 return self._reject("尚未取得操作后原窗口的画面，不能根据执行数量宣称内容正确。")
             if self.need_visual and self.visual_target != identity(t):
