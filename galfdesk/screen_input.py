@@ -1379,10 +1379,14 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
             # A block never lands on filled cells unless the user asked to overwrite: a first
             # step taken before any look wrote a column of formulas over the product names,
             # and mode='replace' (now usual) skipped the start-cell check.
+            # The cells come from the last look (no fresh read of the whole grid right before
+            # typing: that load itself kept Excel busy); only the active cell is asked again.
+            seen = (getattr(turn, "snapshot", None) or {}).get("sheet") or {}
             try:
-                sheet = accessibility._query(accessibility._sheet_cells, win["hwnd"])
+                focus = accessibility._query(accessibility._focused_field, win["hwnd"]) or {}
             except (accessibility.comtypes.COMError, OSError, ValueError):
-                sheet = None
+                focus = {}
+            sheet = {"active": focus.get("address"), "rows": seen.get("rows") or {}} if seen else None
             if filled := _filled_targets(sheet, block):
                 raise ValueError(
                     f"目标区域里 {'、'.join(filled[:4])} 已有内容，未覆盖。先用名称框定位到要写的空白位置"
