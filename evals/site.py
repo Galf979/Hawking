@@ -82,6 +82,7 @@ class State:
         self.todos = []
         self.settings = {"email": True, "sms": False, "quiet": "23:00"}
         self.settings_saves = 0
+        self.accounts_picked = []
 
     def snapshot(self):
         with self.lock:
@@ -95,6 +96,7 @@ class State:
                 "todos": [dict(t) for t in self.todos],
                 "settings": dict(self.settings),
                 "settings_saves": self.settings_saves,
+                "accounts_picked": list(self.accounts_picked),
             }
 
 
@@ -106,6 +108,33 @@ def page(title, body):
         "<a href='/table'>营收数据</a></nav>"
         f"<h1>{html.escape(title)}</h1>{body}</body></html>"
     )
+
+
+# A custom-drawn account picker: the rows exist only as pixels on a canvas (no controls in the
+# accessibility tree), and they highlight under the pointer, like many native sign-in pickers.
+ACCOUNTS = ["王羲之", "颜真卿", "柳公权"]
+
+
+def accounts_page():
+    names = json.dumps(ACCOUNTS, ensure_ascii=False)
+    script = (
+        "<script>const names=" + names + ";const c=document.getElementById('picker');const g=c.getContext('2d');"
+        "let hover=-1,picked=null;const H=72,T=56;"
+        "function draw(){g.clearRect(0,0,c.width,c.height);g.font='20px sans-serif';g.fillStyle='#333';"
+        "g.fillText(picked===null?'选择一个账户继续':'正在以 '+picked+' 的身份继续…',24,34);"
+        "names.forEach((n,i)=>{const y=T+i*H;g.fillStyle=i===hover?'#dce8ff':'#f6f7f9';g.fillRect(16,y,488,H-10);"
+        "g.fillStyle='#4a6cf7';g.beginPath();g.arc(52,y+31,20,0,7);g.fill();g.fillStyle='#fff';g.font='18px sans-serif';"
+        "g.fillText(n[0],43,y+38);g.fillStyle='#222';g.font='20px sans-serif';g.fillText(n,86,y+30);"
+        "g.fillStyle='#777';g.font='14px sans-serif';g.fillText('测试账户 '+(i+1),86,y+52);});}"
+        "function row(e){const r=c.getBoundingClientRect();const y=(e.clientY-r.top)*c.height/r.height;"
+        "const i=Math.floor((y-T)/H);return i>=0&&i<names.length&&((y-T)%H)<H-10?i:-1;}"
+        "c.addEventListener('mousemove',e=>{const i=row(e);if(i!==hover){hover=i;draw();}});"
+        "c.addEventListener('mouseleave',()=>{hover=-1;draw();});"
+        "c.addEventListener('click',e=>{const i=row(e);if(i<0||picked!==null)return;picked=names[i];draw();"
+        "fetch('/accounts/pick',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+        "body:'name='+encodeURIComponent(names[i])});});draw();</script>"
+    )
+    return page("选择账户", "<canvas id='picker' width='520' height='300' role='img' aria-label='账户列表'></canvas>" + script)
 
 
 def form_page():
@@ -371,6 +400,8 @@ def make_handler(state):
                 self._send(todo_page(state))
             elif url.path == "/settings":
                 self._send(settings_page(state, query))
+            elif url.path == "/accounts":
+                self._send(accounts_page())
             elif url.path == "/state":
                 self._send(json.dumps(state.snapshot(), ensure_ascii=False), kind="application/json")
             else:
@@ -408,6 +439,8 @@ def make_handler(state):
                         "quiet": fields.get("quiet", state.settings["quiet"]),
                     }
                     state.settings_saves += 1
+                elif path == "/accounts/pick" and fields.get("name") in ACCOUNTS:
+                    state.accounts_picked.append(fields["name"])
                 elif path == "/cart/add" and fields.get("id", "").isdigit():
                     pid = int(fields["id"])
                     state.cart[pid] = state.cart.get(pid, 0) + 1
@@ -433,6 +466,8 @@ def make_handler(state):
                 self._redirect("/todo")
             elif path == "/settings":
                 self._send(page("设置已保存", "<p>设置已保存。</p><p><a href='/settings?tab=通知'>返回通知设置</a></p>"))
+            elif path == "/accounts/pick":
+                self._send("ok", kind="text/plain")
             else:
                 self._send(page("未找到", "<p>页面不存在。</p>"), 404)
 

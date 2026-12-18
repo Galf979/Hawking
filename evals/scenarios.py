@@ -498,6 +498,19 @@ def check_explorer_sort(ctx):
     return ok, f"根目录 {root}，图片 {images}，文档 {docs}"
 
 
+# From the user's own trial on 2026-12-18 (an account pick on a custom-drawn picker failed).
+
+
+def setup_account_pick(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/accounts", "选择账户")
+
+
+def check_account_pick(ctx):
+    picked = ctx.site.state.snapshot()["accounts_picked"]
+    return picked == ["王羲之"], f"选择了 {picked}"
+
+
 def setup_orders_filter(ctx):
     ctx.fresh()
     open_edge(ctx, "/note", "在线记事本", rect=RIGHT)
@@ -642,6 +655,15 @@ SCENARIOS = {
             check_excel_saveas,
             budget=180,
             steps_hint=6,
+        ),
+        Scenario(
+            "account_pick",
+            "用户反馈",
+            "选择第一个账户，王羲之那个账户。",
+            setup_account_pick,
+            check_account_pick,
+            budget=120,
+            steps_hint=1,
         ),
         Scenario(
             "news_to_excel",
