@@ -136,3 +136,13 @@ async def test_failed_start_does_not_lock_mode_or_fall_back_to_other_input(bar, 
     factory.assert_called_once()
     assert bar.system_pointer.isEnabled() and bar.system_pointer.isChecked()
     assert not bar.brake.isEnabled() and bar.engine is None
+
+
+def test_the_pointer_choice_is_remembered_across_launches():
+    from galfdesk import island
+
+    assert island._load_pref("system_pointer", True) is True  # nothing saved yet
+    island._save_pref("system_pointer", False)
+    assert island._load_pref("system_pointer", True) is False
+    island._PREFS.write_text('{"system_pointer": "no"}', encoding="utf-8")
+    assert island._load_pref("system_pointer", True) is True  # a wrong type falls back

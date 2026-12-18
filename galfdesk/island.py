@@ -1,6 +1,7 @@
 """Galf Desk. Animated top-centred live activity, controls and readable conversations."""
 
 import asyncio
+import json
 import math
 import time
 from datetime import datetime
@@ -33,7 +34,7 @@ from PySide6.QtWidgets import (
 from websockets.exceptions import ConnectionClosed
 
 from . import __version__, ark_transport, displays
-from .config import BASE, load_key, problem
+from .config import BASE, VAULT, load_key, problem
 from .contract import contains_key
 from .credentials import KeyDialog
 from .diagnostics import Recorder
@@ -212,6 +213,34 @@ def _spoken_span(text, playback):
     return None
 
 
+
+# Non-secret interface choices, kept next to the encrypted keys in the local folder.
+_PREFS = VAULT.parent / "preferences.json"
+
+
+def _load_pref(key, default):
+    try:
+        value = json.loads(_PREFS.read_text(encoding="utf-8")).get(key)
+    except (OSError, ValueError, AttributeError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+def _save_pref(key, value):
+    try:
+        data = json.loads(_PREFS.read_text(encoding="utf-8")) if _PREFS.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data[key] = value
+    try:
+        _PREFS.parent.mkdir(parents=True, exist_ok=True)
+        _PREFS.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 class _KeyboardFallback:
     """Local commands and the optional planner are selected before opening a speech connection."""
 
@@ -321,7 +350,7 @@ class Island(QWidget):
         self.message = self._idle_title()
         self.settings_btn = button("密钥说明" if qwen else "设置", self.configure, "link")
         self.system_pointer = QCheckBox("系统鼠标")
-        self.system_pointer.setChecked(True)
+        self.system_pointer.setChecked(_load_pref("system_pointer", True))
         self.system_pointer.setToolTip("取消勾选可用后台虚拟指针。启动后先点「停止」再切换。")
         self.pointer_note = label("", "state", True)
         self.share = QCheckBox("同步整个桌面")
@@ -349,6 +378,8 @@ class Island(QWidget):
         self._refresh_speaker()
         self.scope = label("", "sub", True)
         self.system_pointer.toggled.connect(self.policy)
+        # Remembered across launches: the choice was reset to the system mouse every start.
+        self.system_pointer.toggled.connect(lambda on: _save_pref("system_pointer", bool(on)))
         self.share.toggled.connect(self.policy)
         self.model_picker.currentIndexChanged.connect(self._model_changed)
         self.logs = QPlainTextEdit()
