@@ -127,10 +127,14 @@ async def post_json(url, key, body, seconds) -> dict:
         raise ValueError("千问会话不能使用方舟。")
     from . import model_route
 
-    if model_route.selected() and (
-        not isinstance(body, dict) or body.get("model") != model_route.selected()
-    ):
-        raise ValueError("辅助模型与当前任务不一致，未发出请求。")
+    if model_route.selected():
+        from .decision_flow import model as planned
+
+        # The task's own model, or the one its planner chose for this call: a review under
+        # the realtime profile asks the stronger model. Refusing that one made every review
+        # fail before sending, reported to the model as its own malformed reply.
+        if not isinstance(body, dict) or body.get("model") not in (model_route.selected(), planned()):
+            raise ValueError("辅助模型与当前任务不一致，未发出请求。")
     if (
         type(url) is not str
         or url != URL
