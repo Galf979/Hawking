@@ -1552,7 +1552,7 @@ class VirtualTurn(DesktopTurn):
         )
         if name == "write_text" and isinstance(a.get("text"), str):
             # A block typed into a spreadsheet commits row by row; a busy app needs the time.
-            timeout += min(22.0, 0.8 * a["text"].count("\n"))
+            timeout += min(40.0, 2.0 * a["text"].count("\n"))
         self.event(
             "progress",
             {

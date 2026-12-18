@@ -1186,8 +1186,9 @@ def _grid_text(win, text, device, check):
     for done, row in enumerate(rows):
         # Queued keystrokes may still be committing the previous row; wait for a cell focus.
         # A busy spreadsheet refuses UI Automation for a moment: that is "not yet", not an error.
-        # The wait is bounded in time; a hung application is never queried at all.
-        deadline = time.monotonic() + 2.5
+        # The wait is bounded in time; a hung application is never queried at all. Excel with
+        # add-ins was seen busy for a few seconds after a row, so the bound is generous.
+        deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
             check()
             try:
@@ -1212,7 +1213,7 @@ def _grid_text(win, text, device, check):
                 device.type_text(value[index : index + 32])
         check()
         device.press("enter")
-        time.sleep(0.05)
+        time.sleep(0.12)  # let the row commit before the next row's focus check
     return False  # cells were committed; the observation shows the result
 
 
