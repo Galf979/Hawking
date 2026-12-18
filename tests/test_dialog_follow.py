@@ -210,3 +210,36 @@ async def test_following_a_dialog_is_not_a_replaced_target(desk):
     turn.target = {"hwnd": 20, "pid": 7}
     assert virtual.VirtualTurn.followed_dialog(turn, {"hwnd": 10, "pid": 7})
     assert not virtual.VirtualTurn.followed_dialog(turn, {"hwnd": 30, "pid": 7})
+
+
+@pytest.mark.asyncio
+async def test_a_submit_that_timed_out_after_the_click_still_counts():
+    import time
+    from unittest.mock import AsyncMock, Mock
+
+    r = virtual.VirtualRuntime(Mock(), None, Mock(), model_led=True, allowed={}, system_pointer=True)
+    r.armed = True
+    t = virtual.VirtualTurn(r, r.generation)
+    t.target = {"hwnd": 5, "pid": 6, "title": "报名"}
+    t.elements = {1: {"role": "button", "name": "提交报名", "runtime_id": [1], "x": 10, "y": 10}}
+
+    async def clicked_then_stalled(name, a):
+        t.dispatched_at = time.perf_counter()  # the click left
+        raise TimeoutError
+
+    t.operate = AsyncMock(side_effect=clicked_then_stalled)
+    r.before_action = AsyncMock()
+    try:
+        with pytest.raises(ValueError):
+            await t.run_action("click_control", {"id": 1})  # reported as possibly done
+        with pytest.raises(ValueError, match="不会再提交"):
+            await t.run_action("click_control", {"id": 1})
+        assert t.operate.await_count == 1
+    finally:
+        await r.shutdown()
+
+
+def test_saving_again_after_more_edits_is_not_a_repeat_commit():
+    turn = NS(target={"title": "记事本"}, elements={5: {"role": "button", "name": "保存", "runtime_id": [5]}},
+              runtime=NS(screen=NS(rect=None)))
+    assert planner.commit_key(turn, "click_control", {"id": 5}) is None

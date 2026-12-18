@@ -1549,12 +1549,13 @@ class VirtualTurn(DesktopTurn):
                 raise ValueError(
                     f"本轮已经执行过“{commit[1][:20]}”，不会再提交或确认一次。需要再做一次时请先向用户确认。"
                 )
+        step_started = time.perf_counter()
+        operated = False
         try:
             async with asyncio.timeout(timeout):
                 self.action_revision = self.speech_revision
                 message = await self.operate(name, a)
-                if commit:
-                    self.commits.add(commit)
+                operated = True
                 self.effect_at = time.perf_counter()
                 if self.pipeline and not self.qwen_only:
                     self.receipt_only = self.pipeline.light_observation(name)
@@ -1633,6 +1634,10 @@ class VirtualTurn(DesktopTurn):
             raise ValueError("读取或启动超时，请重新查看窗口状态") from exc
         finally:
             self.action_revision = None
+            # A submit counts once its input left, whatever followed (a timeout, an error
+            # after the click): the realtime path has no other fence against a second click.
+            if commit and (operated or (getattr(self, "dispatched_at", 0) or 0) >= step_started):
+                self.commits.add(commit)
 
     async def choose_option(self, elem, option):
         """Pick a dropdown option by name through UI Automation, in either pointer mode.

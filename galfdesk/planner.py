@@ -483,6 +483,9 @@ _SUBMIT = re.compile(
 )
 
 
+_SAVE = re.compile(r"保存|另存|\bsave\b", re.I)
+
+
 def commit_key(turn, name, args):
     """What a successful click commits, if it is a one-shot control: submits by page and
     label (a resubmission after going back is the same commit), other one-shots (delete,
@@ -491,6 +494,8 @@ def commit_key(turn, name, args):
         return None
     node = _click_target(turn, name, args) or {}
     label = " ".join(str(node.get(k) or "") for k in ("name", "label")).strip()
+    if _SAVE.search(label) and not _SUBMIT.search(label):
+        return None  # saving again after more edits is normal and idempotent
     page = str((getattr(turn, "target", None) or {}).get("title", ""))
     if _SUBMIT.search(label):
         return (page, label)
