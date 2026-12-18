@@ -335,3 +335,32 @@ async def test_a_judgment_finish_is_reviewed_once_and_can_be_corrected(turn, mon
     assert seen[0] == "click_control"  # the reviewed correction ran instead of the finish
     review_prompt = model.await_args_list[1].args[0]
     assert "复核结束结论" in review_prompt and "proposed_finish" in model.await_args_list[1].args[1]
+
+
+@pytest.mark.asyncio
+async def test_a_spreadsheet_finish_is_reviewed_against_the_cells(turn, monkeypatch):
+    t = turn
+    t.text = "把四家公司的营收填进表格"
+    t.snapshot = {**t.snapshot, "sheet": {"active": "A1", "rows": {}, "last_filled_row": None}}
+    t.observe = AsyncMock(return_value=t.snapshot)
+    seen = []
+
+    async def apply(calls):
+        (call,) = calls
+        seen.append(call.name)
+        t.trail.append((call.name, True))
+        if call.name in ("stop", "finish"):
+            t.result = {"mode": call.name}
+        return {"ok": True, "feedback": "已执行", "verified": True}
+
+    t.apply = apply
+    model = AsyncMock(
+        side_effect=[
+            command("finish", summary="已写入", evidence="A1:B4 已写入"),
+            {**command("observe"), "notes": ["view.sheet 里 A1:B4 是空的，尚未写入"]},  # the review
+            command("stop", summary="未完成"),
+        ]
+    )
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert "finish" not in seen  # the empty sheet did not pass as written

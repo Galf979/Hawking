@@ -1538,7 +1538,12 @@ class Planner:
                     and isinstance(cmd, dict)
                     and "finish" in (cmd.get("name"), cmd.get("type"))
                     and getattr(turn, "_finish_reviewed", None) != revision
-                    and _REASONING.search(" ".join(str(x or "") for x in (self.goal, getattr(turn, "text", ""))))
+                    and (
+                        _REASONING.search(" ".join(str(x or "") for x in (self.goal, getattr(turn, "text", ""))))
+                        # A spreadsheet task: the reviewer sees the cells themselves (view.sheet),
+                        # so "written and saved" over empty cells does not pass.
+                        or bool((getattr(turn, "snapshot", None) or {}).get("sheet"))
+                    )
                 ):
                     turn._finish_reviewed = revision
                     corrected = await _finish_review(turn, revision, prompt, payload, model_jpeg, cmd)
