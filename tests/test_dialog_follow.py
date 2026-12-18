@@ -330,3 +330,11 @@ def test_a_cut_batch_names_the_steps_that_did_not_run():
     assert len(queue) == 2  # cut, then the double click; the paste waits for the new view
     last, dropped = turn._dropped_steps
     assert last == "双击“归档”" and dropped == ["按 ctrl+v"]
+
+
+def test_failure_reasons_map_to_fixed_categories():
+    assert planner.failure_kind("落点或前台已变化，未点击，请重新观察") == "point_changed"
+    assert planner.failure_kind("实际落点被其他窗口遮挡，未继续操作") == "point_occluded"
+    assert planner.failure_kind("已写入前 4 行，之后焦点不在表格单元格") == "partial_input"
+    assert planner.failure_kind("目标应用未及时响应，动作可能已部分生效") in ("partial_input", "app_busy")
+    assert planner.failure_kind("内容已核实") is None

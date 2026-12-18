@@ -328,6 +328,22 @@ def _hoist_arguments(cmd, schema):
 _ENVELOPE = ("again", "completion", "remaining", "relation", "notes", "objective", "criteria", "check_outcome", "atomic")
 
 
+# Why a step was refused or failed, as fixed category names for local diagnostics (never text).
+_FAILURE_KINDS = (
+    ("point_changed", re.compile(r"落点或前台已变化|身份、位置或前台状态已变化|画面变化，未执行原指令|指针已偏离目标")),
+    ("point_occluded", re.compile(r"被其他窗口遮挡")),
+    ("lost_control", re.compile(r"原控件已移动或消失|没有唯一匹配|找不到该控件|未能复查控件|控件已失效")),
+    ("off_display", re.compile(r"不在有效显示器|坐标不在当前任务窗口")),
+    ("partial_input", re.compile(r"已写入前|回读与预期不一致|部分生效|部分送达")),
+    ("app_busy", re.compile(r"未及时响应|表格正忙|Excel 忙|单元格仍在编辑")),
+    ("window_changed", re.compile(r"目标窗口已变化、不可用或受保护|目标已关闭或更换|目标窗口已更换")),
+)
+
+
+def failure_kind(reason):
+    return next((kind for kind, pattern in _FAILURE_KINDS if pattern.search(str(reason or ""))), None)
+
+
 def _hoist_again(cmd, schema=None):
     """Decision fields belong to the decision; replies also put them inside the tool's
     arguments ({"name": "finish", "arguments": {"summary": ..., "completion": "verified"}},
@@ -1469,23 +1485,25 @@ class Planner:
             name = cmd.get("name")
             args = cmd.get("arguments", {})
             if not isinstance(name, str) or name not in toolset or not isinstance(args, dict):
+                held_back = (
+                    (pending or restricted or (controller and controller.restrict))
+                    and isinstance(name, str)
+                    and name in turn.schema
+                    and name not in ("finish", "answer")
+                    and "observe" in toolset
+                    and isinstance(args, dict)
+                )
                 if controller:
-                    controller.note("invalid_args" if not isinstance(args, dict) else "invalid_tool")
+                    controller.note(
+                        "held_back" if held_back else "invalid_args" if not isinstance(args, dict) else "invalid_tool"
+                    )
                 if controller and isinstance(name, str) and name in controller.unsupported_here():
                     if name == "click_point":
                         raise ProtocolFailure(
                             "当前页面两次坐标定位失败，没有选出其他可核实入口，未再次点击。"
                         )
                     raise ProtocolFailure("当前页面没有可核实的操作入口，未重试刚才失败的方法。")
-                if (
-                    (pending or restricted or (controller and controller.restrict))
-                    and isinstance(name, str)
-                    and name in turn.schema
-                    and name not in toolset
-                    and name not in ("finish", "answer")
-                    and "observe" in toolset
-                    and isinstance(args, dict)
-                ):
+                if held_back:
                     # A real tool held back until the last step's effect is seen: look for the
                     # model instead of counting a protocol error that ends the task.
                     turn.snapshot = await turn.observe()
@@ -1767,6 +1785,8 @@ class Planner:
             if answer.get("ok") or answer.get("verified") is False or dispatched >= started:
                 turn._plan_effects.add(effect)
             reason = str(answer.get("feedback") or "")
+            if controller and not answer.get("ok") and (kind := failure_kind(reason)):
+                controller.note(kind)
             if turn.result:
                 return
             turn.check()

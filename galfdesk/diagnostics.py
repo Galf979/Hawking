@@ -252,6 +252,14 @@ def end(token, turn, state):
                     "repeat_observe",
                     "revision",
                     "scope_mismatch",
+                    "held_back",
+                    "point_changed",
+                    "point_occluded",
+                    "lost_control",
+                    "off_display",
+                    "partial_input",
+                    "app_busy",
+                    "window_changed",
                 )
                 if type(counts.get(key)) is int and counts[key] > 0
             }
