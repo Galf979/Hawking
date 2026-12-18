@@ -1039,6 +1039,28 @@ class Planner:
                     f"请先用 focus_window 查看刚出现的同应用窗口 {turn.read_next[0]}，再核实目标。"
                 )
             if (
+                model_led
+                and getattr(turn, "_pending_one_shot", True) is False
+                and (getattr(turn, "pending_change", None) or getattr(turn, "uncertain", None))
+                and not _BLOCKED.search(getattr(turn, "last_failure", ""))
+            ):
+                # Background (virtual pointer) mode: a write or key whose effect was not seen
+                # leaves pending_change and uncertain set until the page visibly changes, and a
+                # field's text may never change the control list, so the task was stuck observing.
+                # Look once locally, then let the model judge the fresh view; the duplicate guards
+                # still refuse the same step. Submits and other one-shots keep waiting.
+                turn.snapshot = await turn.observe()
+                turn.check()
+                turn.pending_change = None
+                getattr(turn, "uncertain", set()).clear()
+                turn._pending_one_shot = None
+                if controller:
+                    controller.restrict = False
+                turn._plan_restricted = restricted = False
+                records.append(
+                    "上一步的效果系统没能自动确认，已重新观察。按最新画面判断它是否已生效再继续，不要原样重发。"
+                )
+            if (
                 block_writes
                 and not (controller and controller.edits and all(controller.edits.values()))
             ) or getattr(getattr(turn, "pending_change", None), "name", None) == "write_text":
@@ -1791,6 +1813,7 @@ class Planner:
                 return
             turn.check()
             uncertain = bool(getattr(turn, "pending_change", None) or getattr(turn, "uncertain", None))
+            turn._pending_one_shot = _one_shot_step(turn, name, args) if uncertain else None
             if not uncertain and (
                 answer.get("verified") is False
                 or (not answer.get("ok") and (dispatched >= started or _ambiguous(reason)))

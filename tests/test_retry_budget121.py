@@ -231,3 +231,42 @@ def test_diagnostics_serialize_only_approved_counts(turn):
     row = diagnostics.end(token, turn, "failed")
     assert row["failure_counts"] == {"location_miss": 2, "point_limit": 1}
     assert "private" not in json.dumps(row)
+
+
+@pytest.mark.asyncio
+async def test_background_write_whose_effect_was_not_seen_does_not_stall_the_task(turn, monkeypatch):
+    t = turn
+    t.elements = {
+        1: {"runtime_id": [11], "role": "edit", "name": "姓名"},
+        2: {"runtime_id": [12], "role": "edit", "name": "城市"},
+    }
+    sent = []
+
+    async def apply(calls):
+        (call,) = calls
+        args = json.loads(call.arguments)
+        sent.append((call.name, args.get("id")))
+        if call.name == "stop":
+            t.result = {"mode": "stop"}
+            return {"ok": True, "feedback": "已停止"}
+        if call.name == "write_text" and args.get("id") == 1:
+            # Background mode: dispatched, but the evidence poll saw no change.
+            t.pending_change = object()
+            t.uncertain.add("write_text")
+            t.trail.append((call.name, True))
+            return {"ok": True, "feedback": "已派发，尚未核实生效。请等页面更新或换用其他方式，勿重复点击或输入。"}
+        t.trail.append((call.name, True))
+        return {"ok": True, "feedback": "内容已核实", "verified": True}
+
+    t.apply = apply
+    model = AsyncMock(
+        side_effect=[
+            command("write_text", id=1, text="王小明"),
+            command("write_text", id=2, text="上海"),
+            command("stop", summary="已填写"),
+        ]
+    )
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert ("write_text", 2) in sent  # the second field was still written
+    assert not t.uncertain and t.pending_change is None
