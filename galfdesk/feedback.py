@@ -7,6 +7,27 @@ from .runtime import ProtocolFailure
 from .web_actions import identifier, page_shape
 
 
+def opened_dialog(hwnd, pid):
+    """Title of the modal dialog `hwnd` now waits on: its enabled popup in the same process."""
+    try:
+        import win32gui as gui
+        import win32process
+
+        if not gui.IsWindow(hwnd) or gui.IsWindowEnabled(hwnd):
+            return None
+        popup = gui.GetWindow(hwnd, 6)  # GW_ENABLEDPOPUP
+        if (
+            not popup
+            or popup == hwnd
+            or not gui.IsWindowVisible(popup)
+            or win32process.GetWindowThreadProcessId(popup)[1] != pid
+        ):
+            return None
+        return (gui.GetWindowText(popup) or "对话框")[:30]
+    except Exception:  # noqa: BLE001 - a vanished window is simply no dialog
+        return None
+
+
 def footprint(turn, name, args):
     node = turn.elements.get(args.get("id"))
     if name in ("click_control", "click_point"):
@@ -154,6 +175,10 @@ class Watch:
             await asyncio.sleep(delay)
             turn.check()
             win = turn.allowed(self.hwnd)
+            if not win and (dialog := opened_dialog(self.hwnd, self.pid)):
+                # The step opened a modal dialog of the same app (a warning, a confirmation):
+                # that is its visible result, and the next look follows the dialog.
+                return f"弹出了对话框“{dialog}”，请按最新画面处理它"
             if not win or win["pid"] != self.pid or r.io.target != self.hwnd:
                 raise ProtocolFailure("验证过程中目标窗口已变化，未向其他程序补发操作")
             if self.changed(win, {}):

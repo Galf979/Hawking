@@ -214,3 +214,19 @@ async def test_in_a_browser_the_page_is_part_of_a_controls_number():
         assert first != second and t._stable_id(dict(button), {}) == first
     finally:
         await r.shutdown()
+
+
+def test_a_modal_dialog_the_step_opened_is_its_result(monkeypatch):
+    import win32gui
+    import win32process
+
+    from galfdesk import feedback
+
+    monkeypatch.setattr(win32gui, "IsWindow", lambda h: True)
+    monkeypatch.setattr(win32gui, "IsWindowEnabled", lambda h: h != 10)  # the owner is disabled
+    monkeypatch.setattr(win32gui, "GetWindow", lambda h, kind: 20 if (h, kind) == (10, 6) else 0)
+    monkeypatch.setattr(win32gui, "IsWindowVisible", lambda h: True)
+    monkeypatch.setattr(win32gui, "GetWindowText", lambda h: "Microsoft Excel")
+    monkeypatch.setattr(win32process, "GetWindowThreadProcessId", lambda h: (1, 7))
+    assert feedback.opened_dialog(10, 7) == "Microsoft Excel"
+    assert feedback.opened_dialog(10, 8) is None  # another process's window is not its dialog
