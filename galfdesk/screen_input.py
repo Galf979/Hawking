@@ -493,6 +493,13 @@ async def perform(turn, action, xy, **options):
         if action not in ("scroll", "hscroll"):
             options["reference"] = reference
         abort = threading.Event()
+        show = getattr(r, "pointer", None)
+        if callable(show) and action != "stroke":
+            # The visible AI cursor travels to the same point as the real one (display only).
+            try:
+                show(xy[0], xy[1], "click" if action == "click" else action, win["hwnd"])
+            except Exception:  # noqa: BLE001 - the cursor animation never blocks an action
+                pass
         try:
             await asyncio.get_running_loop().run_in_executor(
                 r.operator, _send, turn, win, original, action, xy, options, revision, abort

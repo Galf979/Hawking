@@ -870,8 +870,7 @@ class Island(QWidget):
             description += "，" + self._voice_tip
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
-        if not self._system_active():
-            self.ghost.hold(busy and not self._settled)
+        self.ghost.hold(busy and not self._settled)
         hwnd = NativeDesktop.foreground()
         if hwnd and hwnd not in self.exclusions():
             self.last_foreign = hwnd
@@ -1246,8 +1245,6 @@ class Island(QWidget):
         self._lock_speaker(True)
         self.model_picker.setEnabled(False)
         self.system_pointer.setEnabled(False)
-        if self._system_active():
-            self.ghost.hide()
         self.share.setEnabled(False)
         self.boost.setEnabled(False)
         self.brake.setEnabled(True)
@@ -1255,6 +1252,9 @@ class Island(QWidget):
 
     def aim(self, x, y, action, hwnd):
         if self._system_active():
+            # The real cursor does the work; the AI cursor flies alongside so the user sees
+            # where the agent acts. It never delays the action.
+            self.ghost.aim(x, y, action, hwnd)
             return 0.0
         return self.ghost.aim(x, y, action, hwnd)
 
@@ -1676,9 +1676,8 @@ class Island(QWidget):
                 )
             return
         if kind == "stroke":
-            if not self._system_active():
-                points, hwnd = text
-                self.ghost.trace(points, hwnd, duration=0.4)
+            points, hwnd = text
+            self.ghost.trace(points, hwnd, duration=0.4)
             return
         if kind in _RESULT:
             message = text
@@ -1705,8 +1704,7 @@ class Island(QWidget):
                 return
             if self.state != "processing" and not (self.engine and self.engine.busy):
                 return
-            if not self._system_active():
-                self.ghost.hold(True)
+            self.ghost.hold(True)
             self.state = "processing"
             self.set_status("正在执行")
             return

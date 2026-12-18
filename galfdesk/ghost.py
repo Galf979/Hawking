@@ -1,5 +1,6 @@
 """A nonactivating AI pointer. All incoming coordinates are physical desktop pixels."""
 
+import ctypes
 import math
 import time
 from bisect import bisect_right
@@ -294,6 +295,13 @@ class Ghost(QWidget):
             handle = int(self.winId())
             style = win32gui.GetWindowLong(handle, wc.GWL_EXSTYLE)
             win32gui.SetWindowLong(handle, wc.GWL_EXSTYLE, style | _STYLES)
+            # The user sees the AI cursor; screen captures do not (WDA_EXCLUDEFROMCAPTURE). With
+            # the system mouse the cursor flies to the very point whose pixels are compared
+            # before a click, and the model's own desktop pictures stay clean too.
+            try:
+                ctypes.windll.user32.SetWindowDisplayAffinity(handle, 0x11)
+            except (AttributeError, OSError):
+                pass
 
     def _refresh_layout(self):
         """Never resume old physical coordinates after a display configuration change."""

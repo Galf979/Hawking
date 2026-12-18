@@ -69,10 +69,11 @@ async def test_default_and_background_are_locked_only_until_stop(bar, monkeypatc
     bar.track()
     bar.on_notice("progress", "不应显示这段内部状态")
     bar.on_notice("stroke", ([(1, 2), (3, 4)], 12))
+    # With the system mouse the AI cursor still shows where the agent acts (the user's
+    # choice on 2026-12-18), but it never delays the real pointer.
     assert bar.aim(1, 2, "click", 12) == 0
-    bar.ghost.aim.assert_not_called()
-    bar.ghost.trace.assert_not_called()
-    assert not any(call.args == (True,) for call in bar.ghost.hold.call_args_list)
+    bar.ghost.aim.assert_called_once_with(1, 2, "click", 12)
+    bar.ghost.trace.assert_called_once()
     assert "内部状态" not in bar.logs.toPlainText()
     bar.brake.click()
     await asyncio.gather(*list(bar.jobs))
@@ -84,7 +85,7 @@ async def test_default_and_background_are_locked_only_until_stop(bar, monkeypatc
     assert bar.ensure() is second
     assert factory.call_args.kwargs["system_pointer"] is False
     assert bar.aim(1, 2, "click", 12) == 0.06
-    bar.ghost.aim.assert_called_once_with(1, 2, "click", 12)
+    bar.ghost.aim.assert_called_with(1, 2, "click", 12)
     bar.submit("停止")
     await asyncio.gather(*list(bar.jobs))
     second.disarm.assert_called_once()

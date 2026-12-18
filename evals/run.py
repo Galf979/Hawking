@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication
 from . import desktop
 from .scenarios import SCENARIOS, Context
 
+_GHOST = None
 RESULTS = Path(__file__).resolve().parent / "results"
 
 
@@ -187,6 +188,21 @@ async def run_one(scenario, args):
             if kind != "heartbeat" and len(notes) < 120:
                 notes.append([round(time.perf_counter() - t0, 2), kind, _short(str(info), 160)])
 
+        pointer = None
+        if getattr(args, "ghost", False):
+            # The product's visible AI cursor, flying to every point the agent acts on: checks
+            # that it never disturbs the pixel checks before a click (it is excluded from capture).
+            global _GHOST
+            if _GHOST is None:
+                from galfdesk.ghost import Ghost
+
+                _GHOST = Ghost()
+            system = args.pointer == "system"
+
+            def pointer(x, y, action, hwnd):
+                delay = _GHOST.aim(x, y, action, hwnd)
+                return 0.0 if system else delay
+
         runtime = VirtualRuntime(
             notice,
             None,
@@ -196,6 +212,7 @@ async def run_one(scenario, args):
             system_pointer=args.pointer == "system",
             autonomous=True,
             model_led=True,
+            pointer=pointer,
         )
         manual = runtime._manual
 
@@ -386,6 +403,7 @@ def main():
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--trace", action="store_true", help="记录每次规划决策的反馈与模型回答")
     parser.add_argument("--pointer", default="system", choices=("system", "background"))
+    parser.add_argument("--ghost", action="store_true", help="显示产品的 AI 光标，验证它不干扰点击核对")
     parser.add_argument("--script", help="用 JSON 文件里的固定决策代替模型（调试输入层）")
     parser.add_argument("--idle", type=float, default=90.0, help="系统鼠标模式下，开始前需要的用户空闲秒数（你在用电脑时不打扰你）")
     args = parser.parse_args()
