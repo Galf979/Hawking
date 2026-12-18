@@ -545,3 +545,10 @@ def test_a_duplicate_request_pastes_its_own_copy_only(monkeypatch):
         kb.authorize(turn, ["ctrl+v"])
     with pytest.raises(ValueError, match="明确要求"):
         kb.authorize(NS(text="把报告文件夹改名", _copied_stamp=41), ["ctrl+v"])  # no copy asked
+
+
+def test_a_calculator_percent_key_is_shift_5():
+    from galfdesk import keyboard_events as kb
+
+    assert kb.validate_sequence("1 5 percent equals")[-2:] == ("shift+5", "plus")
+    assert kb.validate_sequence("1 5 %") == ("1", "5", "shift+5")

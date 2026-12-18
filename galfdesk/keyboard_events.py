@@ -86,13 +86,14 @@ SYSTEM_KEYS = (
     "divide",
     "decimal",
     "plus",  # the = key: a calculator's equals, a plain "=" in text; never a submit
+    "shift+5",  # %: a calculator's percent key, a plain "%" in text
 )
 
 KEY_SEQUENCE = function(
     "key_sequence",
     "在已核实的同一前台窗口执行 1 到 10 个按键组合。组合间用空格分隔，如 home shift+end。每组立即释放，"
     "仅使用 press 支持的按键。不要组合多步提交，切换窗口后重新观察。复制或粘贴须为用户当前明确要求，且放在最后。"
-    "计算器等没有输入框的数字输入用数字键 0-9 和 add、subtract、multiply、divide、decimal，"
+    "计算器等没有输入框的数字输入用数字键 0-9 和 add、subtract、multiply、divide、decimal、percent，"
     "中间的等号用 equals（enter 只能放最后），如 1 2 8 add 2 5 6 equals multiply 3 enter。",
     {"keys": prop("一行按键，小写，修饰键与主键用 + 连接，组合间用空格分隔")},
 )
@@ -117,6 +118,9 @@ _ALIASES = {
     "*": "multiply",
     "equals": "plus",
     "equal": "plus",
+    # A calculator's % key: Shift+5 on the main keyboard.
+    "percent": "shift+5",
+    "%": "shift+5",
 }
 _SUBMIT = frozenset(("enter", "return", "ctrl+enter", "shift+enter"))
 _CLIP_REQUEST = {
@@ -137,6 +141,9 @@ def normalize_chord(keys: str) -> str:
     """Normalize spelling only; callers must validate against the selected mode's enum."""
     if not isinstance(keys, str) or not keys or len(keys) > 40 or not keys.isprintable():
         raise ValueError("快捷键需要单个可见组合")
+    whole = _ALIASES.get(keys.strip().lower())
+    if whole and "+" in whole:
+        keys = whole  # "percent" is the chord shift+5
     parts = [_ALIASES.get(k, k) for k in (word.strip().lower() for word in keys.split("+"))]
     mods, main = parts[:-1], parts[-1]
     if (
