@@ -949,6 +949,16 @@ _RISKY_FORMULA = re.compile(
 )
 
 
+def _grid_start(api, lib, win):
+    """The focused cell's address and whether it already holds something (never its value)."""
+    node = api.GetFocusedElement()
+    if not node or (node.CurrentClassName or "") not in _GRID_CELLS or not _within_window(api, node, win):
+        return "", False
+    pattern = accessibility._pattern(node, lib, "Value")
+    value = (pattern.CurrentValue or "") if pattern else ""
+    return (node.CurrentName or "").strip()[:12], bool(value.strip())
+
+
 def _grid_text(win, text, device, check):
     """Enter a block into a spreadsheet: values typed, Tab between columns, Enter after a row.
 
@@ -1138,6 +1148,17 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
     if grid:
         # The active cell of a spreadsheet: values typed, Tab between columns, Enter commits
         # each row, so no cell is left in edit mode. Single values take the same path.
+        if args.get("mode") != "replace":
+            try:
+                address, filled = accessibility._query(_grid_start, win)
+            except (accessibility.comtypes.COMError, OSError, ValueError):
+                address, filled = "", False
+            if filled:
+                # Typing a header into the wrong active cell once overwrote a product name.
+                raise ValueError(
+                    f"活动单元格 {address} 已有内容，未覆盖。先在名称框写入目标单元格地址（如 D1）并回车再写；"
+                    "确需覆盖时用 mode='replace'。"
+                )
         device._guard()
         check()
         result = _grid_text(win, text, device, check)

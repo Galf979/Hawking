@@ -281,7 +281,9 @@ def test_a_single_value_into_a_spreadsheet_cell_is_committed(worker, monkeypatch
     device = NS(press=Mock(), type_text=Mock(), _guard=Mock())
     monkeypatch.setattr(si, "NativeDesktop", lambda: device)
     monkeypatch.setattr(si, "time", NS(sleep=lambda _: None))
-    monkeypatch.setattr(si.accessibility, "_query", lambda fn, *a: fn is si._grid_cell)
+    monkeypatch.setattr(
+        si.accessibility, "_query", lambda fn, *a: ("D1", False) if fn is si._grid_start else fn is si._grid_cell
+    )
     monkeypatch.setattr(si, "_responsive", lambda hwnd: True)
     monkeypatch.setattr(si, "_grid_focus", lambda win: True)
     monkeypatch.setattr(si, "time", NS(sleep=lambda _: None, monotonic=lambda: 0.0))
@@ -297,5 +299,16 @@ def test_a_busy_spreadsheet_is_not_typed_into_blindly(worker, monkeypatch):
     monkeypatch.setattr(si, "NativeDesktop", lambda: device)
     monkeypatch.setattr(si, "_grid_focus", lambda win: None)
     with pytest.raises(ValueError, match="表格正忙"):
+        si._keys.__wrapped__(worker, WINDOW, None, {"text": "金额"}, 3, threading.Event())
+    device.type_text.assert_not_called()
+
+
+
+def test_a_filled_cell_is_not_typed_over_unless_replacing(worker, monkeypatch):
+    device = NS(press=Mock(), type_text=Mock(), _guard=Mock())
+    monkeypatch.setattr(si, "NativeDesktop", lambda: device)
+    monkeypatch.setattr(si, "_grid_focus", lambda win: True)
+    monkeypatch.setattr(si.accessibility, "_query", lambda fn, *a: ("A2", True) if fn is si._grid_start else True)
+    with pytest.raises(ValueError, match="A2 已有内容"):
         si._keys.__wrapped__(worker, WINDOW, None, {"text": "金额"}, 3, threading.Event())
     device.type_text.assert_not_called()

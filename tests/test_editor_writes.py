@@ -631,3 +631,17 @@ async def test_a_step_that_never_reached_the_app_may_be_tried_again(session):
     ]
     await planner.Planner("公司填星海科技").continue_task(turn)
     assert texts(turn) == ["星海科技", "星海科技"]  # the first never reached the page
+
+
+@pytest.mark.asyncio
+async def test_a_name_box_takes_a_new_address_each_time(session):
+    turn, response = session
+    turn.elements[6] = {"runtime_id": [42, 6], "role": "combobox", "name": "组合框", "label": "名称框"}
+    response.side_effect = [
+        step("write_text", id=6, text="A2", submit="enter"),
+        step("write_text", id=6, text="D1", submit="enter"),
+        step("write_text", id=6, text="D1", submit="enter"),  # an exact repeat
+        step("finish", summary="已定位"),
+    ]
+    await planner.Planner("在 D1 写表头").continue_task(turn)
+    assert texts(turn) == ["A2", "D1"]

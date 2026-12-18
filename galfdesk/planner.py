@@ -564,6 +564,19 @@ def focused_node(turn, args):
     )
 
 
+# Fields that navigate rather than hold data: a name box, an address bar, a search or find box.
+NAVIGATION_FIELDS = frozenset(
+    ("名称框", "地址栏", "地址和搜索栏", "搜索", "搜索框", "查找", "查找内容", "筛选",
+     "Name Box", "Address", "Address and search bar", "Search", "Search box", "Find", "Find what")
+)
+
+
+def navigation_field(turn, args):
+    """Writing a new address or query into it is navigation; only an exact repeat is a duplicate."""
+    node = focused_node(turn, args) or {}
+    return str(node.get("label") or "") in NAVIGATION_FIELDS
+
+
 def _editor(turn, args):
     """A document or multi-line box (editor, textarea) where distinct writes are normal editing."""
     node = focused_node(turn, args)
@@ -1431,6 +1444,7 @@ class Planner:
                     and cmd.get("completion") == "repair"
                 )
                 and not (_editor(turn, args) and target in edits and edit not in edits[target])
+                and not (navigation_field(turn, args) and edit not in edits.get(target, ()))
                 # A whole-value replace with new text corrects the field (the controller allows
                 # it once, with the user's own words); an exact repeat stays refused.
                 and not (

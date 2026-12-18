@@ -691,8 +691,12 @@ class Controller:
             self.write_editor = is_editor(focused_node(t, args) or {})
             if self.unidentified_write or (self.edits and not self.write_target):
                 return self._reject("无法区分前后输入框，需重新定位，不能再次写入。")
+            from .planner import navigation_field
+
             if self.write_target in self.edits and self._editor_edit(number, args):
                 pass  # a different edit of the same document (append, rewrite a line)
+            elif self.write_target in self.edits and navigation_field(t, args):
+                pass  # a new address or query in a name box, address bar or search box
             elif self.write_target in self.edits:
                 corrected = args["text"]
                 # One correction of a field already written: a whole-value replace with text
