@@ -83,6 +83,8 @@ class State:
         self.settings = {"email": True, "sms": False, "quiet": "23:00"}
         self.settings_saves = 0
         self.accounts_picked = []
+        self.wizard_draft = {}
+        self.wizard_done = []
 
     def snapshot(self):
         with self.lock:
@@ -97,6 +99,7 @@ class State:
                 "settings": dict(self.settings),
                 "settings_saves": self.settings_saves,
                 "accounts_picked": list(self.accounts_picked),
+                "wizard_done": [dict(w) for w in self.wizard_done],
             }
 
 
@@ -135,6 +138,28 @@ def accounts_page():
         "body:'name='+encodeURIComponent(names[i])});});draw();</script>"
     )
     return page("选择账户", "<canvas id='picker' width='520' height='300' role='img' aria-label='账户列表'></canvas>" + script)
+
+
+def wizard_page(state, query):
+    if query.get("step", ["1"])[0] == "2" and state.wizard_draft:
+        people = "".join(f"<option>{n}</option>" for n in ("1", "2", "3", "4", "5"))
+        return page(
+            "活动报名（第 2 步，共 2 步）",
+            "<form method='post' action='/wizard/submit'>"
+            "<fieldset><legend>参加方式</legend>"
+            "<label><input type='radio' name='mode' value='线上'>线上</label>"
+            "<label><input type='radio' name='mode' value='线下'>线下</label></fieldset>"
+            f"<p><label for='people'>人数</label><select id='people' name='people'>{people}</select></p>"
+            "<p><label><input type='checkbox' name='invoice'>需要发票</label></p>"
+            "<input type='submit' value='提交'></form>",
+        )
+    return page(
+        "活动报名（第 1 步，共 2 步）",
+        "<form method='post' action='/wizard/next'>"
+        "<p><label for='wname'>姓名</label><input id='wname' name='name'></p>"
+        "<p><label for='wphone'>手机</label><input id='wphone' name='phone'></p>"
+        "<input type='submit' value='下一步'></form>",
+    )
 
 
 def form_page():
@@ -402,6 +427,8 @@ def make_handler(state):
                 self._send(settings_page(state, query))
             elif url.path == "/accounts":
                 self._send(accounts_page())
+            elif url.path == "/wizard":
+                self._send(wizard_page(state, query))
             elif url.path == "/state":
                 self._send(json.dumps(state.snapshot(), ensure_ascii=False), kind="application/json")
             else:
@@ -439,6 +466,12 @@ def make_handler(state):
                         "quiet": fields.get("quiet", state.settings["quiet"]),
                     }
                     state.settings_saves += 1
+                elif path == "/wizard/next":
+                    state.wizard_draft = {k: fields.get(k, "") for k in ("name", "phone")}
+                elif path == "/wizard/submit" and state.wizard_draft:
+                    state.wizard_done.append(
+                        {**state.wizard_draft, **{k: fields.get(k, "") for k in ("mode", "people", "invoice")}}
+                    )
                 elif path == "/accounts/pick" and fields.get("name") in ACCOUNTS:
                     state.accounts_picked.append(fields["name"])
                 elif path == "/cart/add" and fields.get("id", "").isdigit():
@@ -468,6 +501,10 @@ def make_handler(state):
                 self._send(page("设置已保存", "<p>设置已保存。</p><p><a href='/settings?tab=通知'>返回通知设置</a></p>"))
             elif path == "/accounts/pick":
                 self._send("ok", kind="text/plain")
+            elif path == "/wizard/next":
+                self._redirect("/wizard?step=2")
+            elif path == "/wizard/submit":
+                self._send(page("提交成功", "<p>报名已提交。</p>"))
             else:
                 self._send(page("未找到", "<p>页面不存在。</p>"), 404)
 

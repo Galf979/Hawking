@@ -511,6 +511,59 @@ def check_account_pick(ctx):
     return picked == ["王羲之"], f"选择了 {picked}"
 
 
+# Third holdout set, written 2026-12-18 after the second set was used for debugging. Run blind:
+# no traces were looked at before their first runs.
+
+SCORES = [("姓名", "分数")] + [
+    ("赵一", 88), ("钱二", 95), ("孙三", 72), ("李四", 90), ("周五", 67), ("吴六", 99), ("郑七", 89), ("王八", 81)
+]
+
+
+def setup_wizard_form(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/wizard", "活动报名")
+
+
+def check_wizard_form(ctx):
+    done = ctx.site.state.snapshot()["wizard_done"]
+    want = [{"name": "张伟", "phone": "13800001111", "mode": "线下", "people": "2", "invoice": "on"}]
+    return done == want, f"提交 {done}"
+
+
+def setup_rename_batch(ctx):
+    ctx.fresh()
+    folder = ctx.work / "照片整理"
+    folder.mkdir()
+    for i in (1, 2, 3):
+        (folder / f"IMG_00{i}.jpg").write_bytes(str(i).encode())
+    (folder / "备注.docx").write_bytes(b"")
+    ctx.data["folder"] = folder
+    return open_explorer(ctx, folder)
+
+
+def check_rename_batch(ctx):
+    folder = ctx.data["folder"]
+    names = sorted(p.name for p in folder.iterdir())
+    ok = names == sorted(["春游1.jpg", "春游2.jpg", "春游3.jpg", "备注.docx"]) and all(
+        (folder / f"春游{i}.jpg").read_bytes() == str(i).encode() for i in (1, 2, 3)
+    )
+    return ok, f"文件 {names}"
+
+
+def setup_excel_filter(ctx):
+    ctx.fresh()
+    return open_excel(ctx, "成绩表.xlsx", rows=SCORES)
+
+
+def check_excel_filter(ctx):
+    path = ctx.data["excel_file"]
+    values = excel_values(path, [f"E{r}" for r in range(1, 6)])
+    want = [n for n, s in SCORES[1:] if s >= 90]
+    got = [str(values.get(f"E{r}") or "").strip() for r in range(1, len(want) + 2)]
+    saved = excel_saved(path)
+    return got == [*want, ""] and saved, f"E 列 {got} 已保存 {saved}"
+
+
 def setup_orders_filter(ctx):
     ctx.fresh()
     open_edge(ctx, "/note", "在线记事本", rect=RIGHT)
@@ -664,6 +717,33 @@ SCENARIOS = {
             check_account_pick,
             budget=120,
             steps_hint=1,
+        ),
+        Scenario(
+            "wizard_form",
+            "留出3",
+            "帮我完成这个两步报名：姓名张伟，手机 13800001111，下一步里选线下参加，人数 2 人，需要发票，然后提交。",
+            setup_wizard_form,
+            check_wizard_form,
+            budget=180,
+            steps_hint=8,
+        ),
+        Scenario(
+            "rename_batch",
+            "留出3",
+            "把这个文件夹里的三张 IMG 照片按原来的编号顺序依次重命名为 春游1.jpg、春游2.jpg、春游3.jpg，备注.docx 不要动。",
+            setup_rename_batch,
+            check_rename_batch,
+            budget=240,
+            steps_hint=9,
+        ),
+        Scenario(
+            "excel_filter",
+            "留出3",
+            "把这张成绩表里 90 分及以上的学生姓名，按表里的顺序写到 E 列，从 E1 开始，然后保存。",
+            setup_excel_filter,
+            check_excel_filter,
+            budget=240,
+            steps_hint=6,
         ),
         Scenario(
             "news_to_excel",
