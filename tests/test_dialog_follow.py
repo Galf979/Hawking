@@ -355,3 +355,12 @@ def test_register_and_book_buttons_are_submits():
         },
     )
     assert planner.unticked_boxes(turn, "click_control", {"id": 1}) == ["阅读"]
+
+
+def test_a_word_inside_other_text_is_not_a_box_to_tick():
+    request = (
+        "兴趣爱好勾选阅读和旅行，订阅会员通讯，紧急联系人李明，自我介绍写“喜欢户外和摄影”，然后点注册。"
+    )
+    assert planner.wanted_on("阅读", request) and planner.wanted_on("旅行", request)
+    assert planner.wanted_on("订阅会员通讯", request)
+    assert not planner.wanted_on("摄影", request)

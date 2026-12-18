@@ -76,7 +76,11 @@ _BUTTON = re.compile(
     rf"(?:{_CLICK})?{_SUBJECT}(?:{_CLICK})?(?:的)?(?:右上角(?:的|那个|的那个)?)?"
     r"(?P<verb>最大化|最小化|还原)(?:的)?(?:按钮|按键|图标|键)?"
 )
-_BAD = "目标窗口已变化、不可用或受保护"
+# A window that changed, closed, was disabled by its own modal dialog or is not a plain app
+# window: recoverable by looking again. A protected or private window is a different refusal
+# (the planner stops on it), so it must not share this wording.
+_BAD = "目标窗口已变化或暂时不可操作，请重新观察"
+_PROTECTED_WINDOW = "目标窗口受保护或含私密内容，未操作"
 
 
 def _app_name(subject):
@@ -151,6 +155,8 @@ def _identify(win, *, modal_owner=False):
     h, pid = win.get("hwnd"), win.get("pid")
     exe = str(win.get("exe") or "").casefold()
     title = win.get("title") or ""
+    if protected(win) or contains_key(title) or launcher._PRIVATE.search(title):
+        raise ValueError(_PROTECTED_WINDOW)
     if (
         type(h) is not int
         or h <= 0
@@ -159,9 +165,6 @@ def _identify(win, *, modal_owner=False):
         or pid == os.getpid()
         or not exe
         or SHELL.fullmatch(exe)
-        or protected(win)
-        or contains_key(title)
-        or launcher._PRIVATE.search(title)
         or not gui.IsWindowVisible(h)
         or (not gui.IsWindowEnabled(h) and not modal_owner)
         or gui.GetAncestor(h, C.GA_ROOT) != h

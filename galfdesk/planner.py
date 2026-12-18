@@ -336,7 +336,7 @@ _FAILURE_KINDS = (
     ("off_display", re.compile(r"不在有效显示器|坐标不在当前任务窗口")),
     ("partial_input", re.compile(r"已写入前|回读与预期不一致|部分生效|部分送达")),
     ("app_busy", re.compile(r"未及时响应|表格正忙|Excel 忙|单元格仍在编辑")),
-    ("window_changed", re.compile(r"目标窗口已变化、不可用或受保护|目标已关闭或更换|目标窗口已更换")),
+    ("window_changed", re.compile(r"目标窗口已变化或暂时不可操作|目标已关闭或更换|目标窗口已更换")),
 )
 
 
@@ -548,20 +548,41 @@ _OFF_BEFORE = re.compile(
 _OFF_AFTER = re.compile(r"^\s*(?:也|都)?(?:关掉|关闭|关上|关了|取消|去掉|停用|禁用|不要|不用|别|不勾|不选|\boff\b)", re.I)
 
 
+# A box the request asks to tick: named after a tick verb in the same clause ("兴趣爱好勾选阅读
+# 和旅行", "打开短信通知"), or a label that carries the verb itself ("订阅会员通讯").
+_TICK_BEFORE = re.compile(
+    r"勾选|勾上|选中|选择|选上|打勾|加选|勾|选|打开|开启|启用|订阅|同意|接受|允许"
+    r"|\bcheck|\btick|\bselect|\benable|\bturn on|\bsubscribe|\bagree|\baccept",
+    re.I,
+)
+_TICK_LABEL = re.compile(r"^(?:订阅|同意|接受|允许|开启|启用|我已阅读|我同意|subscribe|agree|accept|enable)", re.I)
+_CLAUSE_BREAK = re.compile(r"[。；;，,！!？?\n“”\"「」]")
+
+
+def _clause_before(request, start):
+    head = request[max(0, start - 24) : start]
+    return _CLAUSE_BREAK.split(head)[-1]
+
+
 def wanted_on(label, request):
-    """The request names this box and does not ask for it to be off."""
+    """The request asks for this box to be ticked: it names the box after a tick verb in the
+    same clause (or the label carries the verb) and never asks for it to be off. A word that
+    only appears in other text ("自我介绍写喜欢户外和摄影") is not a request to tick 摄影."""
     label, request = str(label or "").casefold(), str(request or "").casefold()
     if not mentioned(label, request):
         return False
     pieces = [label] if label in request else [label[i : i + 3] for i in range(len(label) - 2)]
+    ticked = bool(_TICK_LABEL.match(label))
     for piece in pieces:
         start = request.find(piece)
         while start >= 0:
             before, after = request[max(0, start - 12) : start], request[start + len(piece) : start + len(piece) + 6]
             if _OFF_BEFORE.search(before) or _OFF_AFTER.search(after):
                 return False
+            if _TICK_BEFORE.search(_clause_before(request, start)):
+                ticked = True
             start = request.find(piece, start + 1)
-    return True
+    return ticked
 
 
 def unticked_boxes(turn, name, args, request=None, *, ids=False):
