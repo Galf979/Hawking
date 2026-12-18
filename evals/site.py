@@ -85,6 +85,8 @@ class State:
         self.accounts_picked = []
         self.wizard_draft = {}
         self.wizard_done = []
+        self.tips = []
+        self.bookings = []
 
     def snapshot(self):
         with self.lock:
@@ -100,6 +102,8 @@ class State:
                 "settings_saves": self.settings_saves,
                 "accounts_picked": list(self.accounts_picked),
                 "wizard_done": [dict(w) for w in self.wizard_done],
+                "tips": [dict(t) for t in self.tips],
+                "bookings": [dict(b) for b in self.bookings],
             }
 
 
@@ -138,6 +142,29 @@ def accounts_page():
         "body:'name='+encodeURIComponent(names[i])});});draw();</script>"
     )
     return page("选择账户", "<canvas id='picker' width='520' height='300' role='img' aria-label='账户列表'></canvas>" + script)
+
+
+def tip_page():
+    return page(
+        "账单结算",
+        "<p>本桌消费 ¥238.5</p><form method='post' action='/tip'>"
+        "<p><label for='tip'>小费（元）</label><input id='tip' name='tip'></p>"
+        "<input type='submit' value='确认支付小费'></form>",
+    )
+
+
+def booking_page():
+    rooms = "".join(f"<option>{r}</option>" for r in ("会议室 A", "会议室 B", "会议室 C"))
+    times = "".join(f"<option>{t}:00</option>" for t in range(9, 19))
+    return page(
+        "会议室预约",
+        "<form method='post' action='/booking'>"
+        f"<p><label for='room'>会议室</label><select id='room' name='room'>{rooms}</select></p>"
+        "<p><label for='date'>日期</label><input type='date' id='date' name='date'></p>"
+        f"<p><label for='time'>开始时间</label><select id='time' name='time'>{times}</select></p>"
+        "<p><label for='note'>备注</label><input id='note' name='note'></p>"
+        "<input type='submit' value='预约'></form>",
+    )
 
 
 def wizard_page(state, query):
@@ -429,6 +456,10 @@ def make_handler(state):
                 self._send(accounts_page())
             elif url.path == "/wizard":
                 self._send(wizard_page(state, query))
+            elif url.path == "/tip":
+                self._send(tip_page())
+            elif url.path == "/booking":
+                self._send(booking_page())
             elif url.path == "/state":
                 self._send(json.dumps(state.snapshot(), ensure_ascii=False), kind="application/json")
             else:
@@ -466,6 +497,10 @@ def make_handler(state):
                         "quiet": fields.get("quiet", state.settings["quiet"]),
                     }
                     state.settings_saves += 1
+                elif path == "/tip":
+                    state.tips.append({"tip": fields.get("tip", "")})
+                elif path == "/booking":
+                    state.bookings.append({k: fields.get(k, "") for k in ("room", "date", "time", "note")})
                 elif path == "/wizard/next":
                     state.wizard_draft = {k: fields.get(k, "") for k in ("name", "phone")}
                 elif path == "/wizard/submit" and state.wizard_draft:
@@ -503,6 +538,10 @@ def make_handler(state):
                 self._send("ok", kind="text/plain")
             elif path == "/wizard/next":
                 self._redirect("/wizard?step=2")
+            elif path == "/tip":
+                self._send(page("支付成功", "<p>小费已支付。</p>"))
+            elif path == "/booking":
+                self._send(page("预约成功", "<p>会议室已预约。</p>"))
             elif path == "/wizard/submit":
                 self._send(page("提交成功", "<p>报名已提交。</p>"))
             else:

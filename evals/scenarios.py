@@ -564,6 +564,77 @@ def check_excel_filter(ctx):
     return got == [*want, ""] and saved, f"E 列 {got} 已保存 {saved}"
 
 
+# Fourth holdout set (2026-12-18 afternoon): editing existing text, a calculator result into a
+# form, a date field, copying a folder. Run blind.
+
+NOTE_DRAFT = "周一 交周报\n周三开会\n周五 团建\n临时：买咖啡"
+
+
+def setup_note_edit(ctx):
+    ctx.fresh()
+    with ctx.site.state.lock:
+        ctx.site.state.note = NOTE_DRAFT
+    return open_edge(ctx, "/note", "在线记事本")
+
+
+def check_note_edit(ctx):
+    state = ctx.site.state.snapshot()
+    lines = [line.strip() for line in state["note"].splitlines() if line.strip()]
+    want = ["周一 交周报", "周四开会", "周五 团建"]
+    return lines == want and state["saves"] >= 1, f"已保存 {state['saves']} 次，内容 {lines}"
+
+
+def setup_calc_tip(ctx):
+    ctx.fresh()
+    open_edge(ctx, "/tip", "账单结算", rect=RIGHT)
+    return open_calc(ctx, (LEFT[0], LEFT[1], 820, 1200))
+
+
+def check_calc_tip(ctx):
+    tips = ctx.site.state.snapshot()["tips"]
+    try:
+        values = [round(float(t["tip"]), 3) for t in tips]
+    except (TypeError, ValueError):
+        values = None
+    return values == [35.775], f"小费提交 {tips}"
+
+
+def setup_date_booking(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/booking", "会议室预约")
+
+
+def check_date_booking(ctx):
+    import datetime
+
+    today = datetime.date.today()
+    next_monday = today + datetime.timedelta(days=7 - today.weekday())
+    want_date = (next_monday + datetime.timedelta(days=2)).isoformat()  # 下周三: Wednesday of next week
+    got = ctx.site.state.snapshot()["bookings"]
+    want = [{"room": "会议室 B", "date": want_date, "time": "15:00", "note": "周会"}]
+    return got == want, f"预约 {got}，期望日期 {want_date}"
+
+
+def setup_folder_backup(ctx):
+    ctx.fresh()
+    folder = ctx.work / "项目资料"
+    (folder / "报告").mkdir(parents=True)
+    (folder / "报告" / "第一章.docx").write_bytes(b"1")
+    (folder / "报告" / "第二章.docx").write_bytes(b"2")
+    ctx.data["folder"] = folder
+    return open_explorer(ctx, folder)
+
+
+def check_folder_backup(ctx):
+    folder = ctx.data["folder"]
+    root = sorted(p.name for p in folder.iterdir())
+    backup = folder / "报告备份"
+    inside = sorted(p.name for p in backup.iterdir()) if backup.is_dir() else []
+    original = sorted(p.name for p in (folder / "报告").iterdir()) if (folder / "报告").is_dir() else []
+    ok = root == ["报告", "报告备份"] and inside == ["第一章.docx", "第二章.docx"] and original == inside
+    return ok, f"根目录 {root}，备份 {inside}"
+
+
 def setup_orders_filter(ctx):
     ctx.fresh()
     open_edge(ctx, "/note", "在线记事本", rect=RIGHT)
@@ -743,6 +814,42 @@ SCENARIOS = {
             setup_excel_filter,
             check_excel_filter,
             budget=240,
+            steps_hint=6,
+        ),
+        Scenario(
+            "note_edit",
+            "留出4",
+            "把记事本里的“周三开会”改成“周四开会”，把最后一行删掉，其他内容不动，然后保存。",
+            setup_note_edit,
+            check_note_edit,
+            budget=180,
+            steps_hint=5,
+        ),
+        Scenario(
+            "calc_tip",
+            "留出4",
+            "用计算器算出 238.5 的 15%，把结果填到网页的小费里，然后确认支付。",
+            setup_calc_tip,
+            check_calc_tip,
+            budget=180,
+            steps_hint=7,
+        ),
+        Scenario(
+            "date_booking",
+            "留出4",
+            "帮我预约下周三下午 3 点的会议室 B，备注写周会，然后提交预约。",
+            setup_date_booking,
+            check_date_booking,
+            budget=180,
+            steps_hint=6,
+        ),
+        Scenario(
+            "folder_backup",
+            "留出4",
+            "把“报告”文件夹复制一份放在同一个位置，副本改名为“报告备份”。",
+            setup_folder_backup,
+            check_folder_backup,
+            budget=180,
             steps_hint=6,
         ),
         Scenario(
