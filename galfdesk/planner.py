@@ -1518,7 +1518,7 @@ class Planner:
                         for name, fields in toolset.items()
                         if fields
                     }
-                    if sheet_scope.row_intent(turn):
+                    if sheet_scope.fast_path(turn):
                         feedback.append(sheet_scope.GUIDE)
             elif context := previous(engine, self.goal):
                 payload["previous_exchange"] = context

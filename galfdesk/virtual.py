@@ -996,7 +996,7 @@ class VirtualTurn(DesktopTurn):
         }
         if r.model_led:
             self.page_identity = None
-            if sheet_scope.row_intent(self):
+            if sheet_scope.row_intent(self) and not getattr(self, "row_general", False):
                 self.row_locked = True
                 if not getattr(self, "_row_started", False):
                     bound = getattr(self, "row_binding", None)
@@ -1009,10 +1009,15 @@ class VirtualTurn(DesktopTurn):
                         ):
                             self.row_binding = bound
                             raise ProtocolFailure("改口期间工作表发生变化，没有把原数据写进另一张表。")
-                    view["sheet_input"] = {
-                        "bound": bool(getattr(self, "row_binding", None)),
-                        "blank_only": True,
-                    }
+                    if not getattr(self, "row_binding", None) and not bound:
+                        # The workbook could not be bound (busy, unsaved, no automation): this
+                        # turn goes on with the general tools and stays with them.
+                        self.row_general = True
+                    else:
+                        view["sheet_input"] = {
+                            "bound": bool(getattr(self, "row_binding", None)),
+                            "blank_only": True,
+                        }
             if receipt_only:
                 view["receipt_only"] = True
             if self.target and not receipt_only:

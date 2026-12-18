@@ -740,7 +740,7 @@ class Controller:
 
     def _finish_check(self, args):
         t = self.t
-        if sheet_scope.row_intent(t) and not getattr(t, "row_receipt", None):
+        if sheet_scope.fast_path(t) and not getattr(t, "row_receipt", None):
             return self._reject("尚未回读当前工作表中要登记的值，不能报完成。")
         cmd = self.decision or {}
         if getattr(t.runtime, "planner_profile", None) == "realtime":

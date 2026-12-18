@@ -23,7 +23,7 @@ _RECORD = re.compile(
     re.I,
 )
 _NEW = re.compile(
-    r"(?:新建|创建|新开|另建|新做|建(?:个|一)|做一|打开.{0,4}(?:新的?|空白)).{0,15}?(?:工作簿|表格|电子表|表(?:[，,。 ]|$)|excel|xlsx|工作表)"
+    r"(?:新建|创建|新开|另建|新做|建(?:个|一)|做一|做个|弄(?:一个|个)|开(?:一个|个|一)新|来(?:一个|个)新|打开.{0,4}(?:新的?|空白)).{0,15}?(?:工作簿|表格|电子表|表(?:[，,。 ]|$)|excel|xlsx|工作表)"
     r"|(?:excel|表格|工作簿).{0,9}(?:新建|新开|新文件)|\b(?:new|create|blank)\b.{0,25}\b(?:spreadsheet|workbook|excel|sheet)\b",
     re.I,
 )
@@ -154,6 +154,14 @@ def row_intent(turn):
     return _entry(turn, _outside(request(turn)))
 
 
+def fast_path(turn):
+    """The one-row entry path is in use: the user named the row or cell, the workbook is
+    bound, and this turn has not already gone on with the general tools."""
+    return bool(
+        row_intent(turn) and getattr(turn, "row_binding", None) and not getattr(turn, "row_general", False)
+    )
+
+
 def single_row_goal(turn):
     words = _outside(request(turn))
     return bool(
@@ -225,6 +233,13 @@ def allowed(turn, name):
             return _active(instruction, _DRAW) or _active(instruction, _EDIT_ART)
         return _active(instruction, _DRAW) and (name != "excel_art" or _active(instruction, _NEW))
     if data:
+        if _context(turn) and not fast_path(turn):
+            # Inside a spreadsheet the general tools (name box, write_text with their overwrite
+            # and formula checks) make the entry when the one-row path is not usable: no row
+            # was named, or the workbook could not be bound. Locked to write_row, "在表格里记一下
+            # 张三 300 元" could only ask back. Elsewhere bookkeeping words stay locked: they
+            # must not be typed into a chat or a form.
+            return True
         return name in _SAFE
     return True
 
