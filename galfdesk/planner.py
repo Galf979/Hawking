@@ -680,8 +680,26 @@ def _repeatable(turn, name, args, before, again=False, since=0):
         window = getattr(turn, "windows", {}).get(args.get("window"))
         current = (getattr(turn, "target", None) or {}).get("hwnd")
         return bool(window and current and window.get("hwnd") != current)
-    if before is None or before == _view_key(turn):
+    if before is None:
         return False
+    if name in ("press", "key_sequence"):
+        from .keyboard_events import normalize_chord
+
+        try:
+            keys = {normalize_chord(k) for k in str(args.get("keys", "")).split()}
+        except ValueError:
+            return False
+        if keys and keys <= {"ctrl+c", "ctrl+x", "ctrl+v"}:
+            # Copy and cut never double anything; a paste is guarded by its own clipboard
+            # stamp (the same cut content is never pasted twice).
+            return True
+    # Other acting steps in between make a repeat a new intention even when the view came
+    # back to exactly how it was (pasting again into the same empty folder after cutting
+    # anew). Without them, an unchanged view means the first one's effect is still unknown.
+    moved = before != _view_key(turn)
+    if not moved and since < 1:
+        return False
+    declared = again and moved
     if name == "click_control":
         node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
         label = " ".join(str(node.get(k) or "") for k in ("name", "label")) if node else ""
@@ -693,10 +711,10 @@ def _repeatable(turn, name, args, before, again=False, since=0):
         if node.get("role") in ("listitem", "treeitem") and not node.get("selected"):
             return True
         if node.get("role") in ("checkbox", "radiobutton") or "checked" in node:
-            return again  # a second click undoes the first: only when declared
+            return declared  # a second click undoes the first: only when declared
         # Pressed again after other work (Up after pasting inside a folder, 7 after "+") is a
         # new intention; pressed again right away it may be a blind re-send and needs `again`.
-        return not _TOGGLE.search(label) and (again or since >= 1)
+        return not _TOGGLE.search(label) and (declared or since >= 1)
     if name in ("press", "key_sequence"):
         from .keyboard_events import normalize_chord
 
@@ -704,9 +722,7 @@ def _repeatable(turn, name, args, before, again=False, since=0):
             chords = [normalize_chord(k) for k in str(args.get("keys", "")).split()]
         except ValueError:
             return False
-        if chords and set(chords) <= {"ctrl+c", "ctrl+x"}:
-            return True  # copying or cutting the current selection again never doubles anything
-        return bool(chords) and not _ONE_SHOT_KEYS.intersection(chords) and (again or since >= 1)
+        return bool(chords) and not _ONE_SHOT_KEYS.intersection(chords) and (declared or since >= 1)
     return False
 
 

@@ -719,3 +719,12 @@ def test_repeat_rules_by_control_kind():
     assert not planner._repeatable(turn, "click_control", {"id": 2}, view, False, since=3)
     assert planner._repeatable(turn, "click_control", {"id": 2}, view, True, since=0)
     assert not planner._repeatable(turn, "click_control", {"id": 3}, view, True, since=3)
+
+
+def test_repeat_after_other_work_even_when_the_view_came_back_the_same():
+    turn = NS(elements={1: {"role": "button", "name": "下一页"}},
+              snapshot={"active": "x", "controls": []}, target={"hwnd": 1})
+    same = planner._view_key(turn)
+    assert planner._repeatable(turn, "click_control", {"id": 1}, same, False, since=2)
+    assert not planner._repeatable(turn, "click_control", {"id": 1}, same, True, since=0)  # blind re-send
+    assert planner._repeatable(turn, "press", {"keys": "ctrl+v"}, same, False, since=0)  # stamp-guarded
