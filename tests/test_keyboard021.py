@@ -532,3 +532,16 @@ def test_dates_are_split_into_segments():
     assert si._segment_kind(NS(CurrentName="年 日期")) == "year"
     assert si._segment_kind(NS(CurrentName="Month Date")) == "month"
     assert si._segment_kind(NS(CurrentName="日期")) is None
+
+
+def test_a_duplicate_request_pastes_its_own_copy_only(monkeypatch):
+    from galfdesk import keyboard_events as kb
+
+    monkeypatch.setattr(kb, "clipboard_sequence", lambda: 41)
+    turn = NS(text="把“报告”文件夹复制一份放在同一个位置，副本改名为“报告备份”", _copied_stamp=41)
+    assert kb.authorize(turn, ["ctrl+v"]) == "paste"  # this turn's own copy
+    turn._copied_stamp = 40  # the clipboard holds something else: the user's own data
+    with pytest.raises(ValueError, match="明确要求"):
+        kb.authorize(turn, ["ctrl+v"])
+    with pytest.raises(ValueError, match="明确要求"):
+        kb.authorize(NS(text="把报告文件夹改名", _copied_stamp=41), ["ctrl+v"])  # no copy asked

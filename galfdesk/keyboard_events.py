@@ -205,9 +205,17 @@ def authorize(turn, chords):
             or getattr(turn, "user_request", "")
         )
     )
-    if not (
-        isinstance(request, str) and re.search(_CLIP_REQUEST[action], request, re.I)
-    ) or _CLIP_NEGATIVE.search(request):
+    asked = isinstance(request, str) and bool(re.search(_CLIP_REQUEST[action], request, re.I))
+    if not asked and action == "paste" and isinstance(request, str):
+        # "把报告文件夹复制一份" asks for a duplicate: a copy and then a paste. Pasting what
+        # this turn itself just copied or cut, at the user's word, moves no user clipboard data.
+        stamp = getattr(turn, "_copied_stamp", None)
+        asked = bool(
+            stamp is not None
+            and stamp == clipboard_sequence()
+            and re.search(_CLIP_REQUEST["copy"] + "|" + _CLIP_REQUEST["cut"], request, re.I)
+        )
+    if not asked or _CLIP_NEGATIVE.search(request):
         raise ValueError("剪贴板操作需要本轮用户明确要求，未执行")
     if (
         action in ("copy", "cut")
