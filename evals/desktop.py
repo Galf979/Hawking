@@ -20,6 +20,8 @@ _k32 = ctypes.windll.kernel32
 # Shared hosts own windows for many apps. Their old windows stay excluded by handle,
 # but a new window they create for a scenario (an Explorer folder, a UWP frame) is allowed.
 SHARED_HOSTS = {"explorer.exe", "applicationframehost.exe"}
+# Apps that reopen the user's own earlier session (tabs, folders) in any new window.
+SESSION_RESTORE = {"notepad.exe", "code.exe"}
 EDGE = next(
     (
         p
@@ -73,6 +75,8 @@ class Guard:
         self.scenario_pids = set()
         self.excluded = None
         self._task = None
+        self._names = {}
+        self.session_windows = set()  # windows of session-restoring apps hidden from the model
 
     def attach(self, excluded):
         self.excluded = excluded
@@ -89,8 +93,20 @@ class Guard:
         if self.excluded is None:
             return
         for hwnd, (pid, _, _) in top_windows().items():
-            if hwnd not in self.excluded and pid in self.protected:
+            if hwnd in self.excluded:
+                continue
+            if pid in self.protected:
                 self.excluded.add(hwnd)
+                continue
+            if pid not in self.scenario_pids:
+                name = self._names.get(pid)
+                if name is None:
+                    name = self._names[pid] = exe_name(pid)
+                if name in SESSION_RESTORE:
+                    # A stray double-click on a .txt starts Notepad with the user's own tabs:
+                    # such a window is never observed, whoever started it.
+                    self.excluded.add(hwnd)
+                    self.session_windows.add(hwnd)
 
     async def _watch(self):
         while True:

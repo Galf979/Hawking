@@ -64,7 +64,7 @@ DESKTOP_TOOLS = [
         {
             "text": prop("输入内容，1 至 500 字"),
             "id": ELEMENT,
-            "mode": prop("insert 在光标处输入，replace 先全选", ["insert", "replace"]),
+            "mode": prop("insert 在光标处输入，replace 先全选替换。单行输入框（含数值框、下拉框、名称框）不传 mode 时整体替换；文档和多行文本框不传时在光标处插入；要在原有内容后追加才传 insert", ["insert", "replace"]),
         },
         optional=["id", "mode"],
     ),

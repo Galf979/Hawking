@@ -676,6 +676,8 @@ def _repeatable(turn, name, args, before, again=False, since=0):
         # effect. A ctrl+click on a selected item would unselect it and still needs `again`.
         if node.get("role") in ("listitem", "treeitem") and not node.get("selected"):
             return True
+        if node.get("role") in ("checkbox", "radiobutton") or "checked" in node:
+            return again  # a second click undoes the first: only when declared
         # Pressed again after other work (Up after pasting inside a folder, 7 after "+") is a
         # new intention; pressed again right away it may be a blind re-send and needs `again`.
         return not _TOGGLE.search(label) and (again or since >= 1)

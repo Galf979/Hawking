@@ -219,7 +219,7 @@ _SYSTEM_WRITE_TEXT = function(
         "text": prop("用户要求的文字，1 至 2000 字，可含换行和 Tab。多行后不可自动提交"),
         "id": ELEMENT,
         **POS,
-        "mode": prop("insert 在光标处输入，replace 先全选替换", ["insert", "replace"]),
+        "mode": prop("insert 在光标处输入，replace 先全选替换。单行输入框（含数值框、下拉框、名称框）不传 mode 时整体替换；文档和多行文本框不传时在光标处插入；要在原有内容后追加才传 insert", ["insert", "replace"]),
         "submit": prop("输入后是否按回车，默认 none", ["none", "enter"]),
     },
     optional=["id", "x", "y", "mode", "submit"],
@@ -1468,6 +1468,11 @@ class VirtualTurn(DesktopTurn):
         return "已绘制连续笔迹并检测到画面变化"
 
     async def run_action(self, name, a):
+        if name == "write_text" and isinstance(a, dict):
+            from .planner import _default_mode
+
+            # The realtime path reaches here without the planner: the same single-line default.
+            a.update(_default_mode(self, name, a))
         if name not in ("observe", "clarify"):
             await self.runtime.before_action(self)
         if self.control and self.speech_revision != self.control.plan_revision:

@@ -692,3 +692,30 @@ async def test_a_key_pressed_again_after_other_work_needs_no_declaration(session
     ]
     await planner.Planner("算七加七").continue_task(turn)
     assert clicks(turn) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_checkbox_clicked_again_after_other_work_still_needs_a_declaration(session):
+    turn, response = session
+    _moving_view(turn, "邮件通知")
+    turn.elements[3].update(role="checkbox", checked=False)
+    turn.elements[4] = {"runtime_id": [42, 4], "role": "checkbox", "name": "短信通知", "checked": True}
+    response.side_effect = [
+        step("click_control", id=3), step("click_control", id=4), step("click_control", id=3), step("finish", summary="已设置"),
+    ]
+    await planner.Planner("关掉邮件通知，打开短信通知").continue_task(turn)
+    assert clicks(turn) == 2
+
+
+def test_repeat_rules_by_control_kind():
+    view = ("v",)
+    turn = NS(elements={
+        1: {"role": "button", "name": "上移到“整理测试”"},
+        2: {"role": "checkbox", "name": "邮件通知", "checked": False},
+        3: {"role": "button", "name": "提交报名"},
+    }, snapshot={"active": "x", "controls": [{"role": "button", "name": "changed"}]}, target={"hwnd": 1})
+    assert planner._repeatable(turn, "click_control", {"id": 1}, view, False, since=1)
+    assert not planner._repeatable(turn, "click_control", {"id": 1}, view, False, since=0)
+    assert not planner._repeatable(turn, "click_control", {"id": 2}, view, False, since=3)
+    assert planner._repeatable(turn, "click_control", {"id": 2}, view, True, since=0)
+    assert not planner._repeatable(turn, "click_control", {"id": 3}, view, True, since=3)

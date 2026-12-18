@@ -193,6 +193,8 @@ class Controller:
         self.effects = []
         self.sent = set()
         self.sent_views = {}  # signature -> view when it was dispatched
+        self.sent_at = {}  # signature -> trail index of that dispatch
+        self.candidate_at = None
         self.candidate_view = None
         self.editor_texts = {}  # document field -> {(text, mode)}
         self.frame_scope = "none"
@@ -415,7 +417,7 @@ class Controller:
         return _view_key(self.t)
 
     def _may_repeat(self, name, args, signature):
-        from .planner import REPEATABLE, _repeatable
+        from .planner import REPEATABLE, _actions_since, _repeatable
 
         t = self.t
         if name not in REPEATABLE or self.restrict or getattr(t, "pending_change", None):
@@ -423,7 +425,8 @@ class Controller:
         if getattr(t, "uncertain", None):
             return False
         again = (self.decision or {}).get("again") is True
-        return _repeatable(self.t, name, args, self.sent_views.get(signature), again)
+        since = _actions_since(t, self.sent_at.get(signature))
+        return _repeatable(self.t, name, args, self.sent_views.get(signature), again, since)
 
     def propose(self, result):
         self.proposal = result
@@ -678,6 +681,7 @@ class Controller:
             ):
                 self.candidate = signature
                 self.candidate_view = self._view()
+                self.candidate_at = len(getattr(t, "trail", []))
                 return None
             return self._reject(
                 "用户要求撤回，创建新成果不能撤销旧状态。请查找原操作的真实逆操作。", rejected=name
@@ -721,6 +725,7 @@ class Controller:
                 return refusal
         self.candidate = signature
         self.candidate_view = self._view()
+        self.candidate_at = len(getattr(t, "trail", []))
         return None
 
     def _finish_check(self, args):
@@ -1093,6 +1098,7 @@ class Controller:
         ):
             self.sent.add(self.candidate)
             self.sent_views[self.candidate] = self.candidate_view
+            self.sent_at[self.candidate] = self.candidate_at
         proof = self._proof(name, args)
         if name == "write_text" and not self.write_target:
             self.unidentified_write = True

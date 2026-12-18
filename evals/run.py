@@ -296,6 +296,10 @@ async def run_one(scenario, args):
             connection.cancel()
             await asyncio.gather(connection, return_exceptions=True)
         guard.close()
+        if guard.session_windows:
+            # Reported, never read: the window holds the user's own earlier session.
+            record["session_windows_hidden"] = len(guard.session_windows)
+            print(f"WARN  {len(guard.session_windows)} 个会恢复用户会话的窗口在测试中出现，已对模型隐藏，请手动关闭", flush=True)
         if runtime:
             try:
                 runtime.stop(log=False)
