@@ -460,3 +460,48 @@ def test_quoted_and_float_integers_are_the_same_integer():
     args = parse(Call("t", "click_control", _json.dumps({"id": "40", "modifiers": "ctrl"})), SYSTEM_SCHEMA)
     assert args["id"] == 40
     assert parse(Call("t", "click_control", _json.dumps({"id": 41.0})), SYSTEM_SCHEMA)["id"] == 41
+
+
+def test_keys_given_as_a_list_are_one_sequence():
+    import json as _json
+
+    from galfdesk.desktop import parse
+    from galfdesk.runtime import Call
+    from galfdesk.virtual import SYSTEM_SCHEMA
+
+    assert parse(Call("t", "press", _json.dumps({"keys": ["escape"]})), SYSTEM_SCHEMA)["keys"] == "escape"
+
+
+def test_escape_reaches_a_menu_the_target_opened(monkeypatch):
+    from galfdesk import screen_input
+
+    def refused(win):
+        raise ValueError("受保护的输入区域")
+
+    monkeypatch.setattr(screen_input, "_check_key_focus", refused)
+    monkeypatch.setattr(screen_input.accessibility, "_native_password", lambda: False)
+    monkeypatch.setattr(screen_input, "_target_popup", lambda win: 77)
+    assert screen_input._menu_key_focus({"hwnd": 5, "pid": 6}) == ("menu", 77)
+    monkeypatch.setattr(screen_input, "_target_popup", lambda win: None)
+    with pytest.raises(ValueError):
+        screen_input._menu_key_focus({"hwnd": 5, "pid": 6})
+    assert "enter" not in screen_input._MENU_KEYS
+
+
+def test_a_table_is_never_typed_into_a_one_line_box(monkeypatch):
+    lib = NS(UIA_EditControlTypeId=50004)
+    box = NS(left=0, top=0, right=300, bottom=28)
+    node = NS(
+        CurrentIsPassword=False,
+        CurrentIsEnabled=True,
+        CurrentIsOffscreen=False,
+        CurrentClassName="",
+        CurrentControlType=50004,
+        CurrentBoundingRectangle=box,
+        CurrentAriaProperties="",
+        GetRuntimeId=lambda: TOKEN,
+    )
+    api = NS(GetFocusedElement=lambda: node)
+    monkeypatch.setattr(si, "_within_window", lambda *_: True)
+    with pytest.raises(ValueError, match="单行输入框"):
+        si._literal_value(api, lib, WIN, TOKEN, "星辰科技\t1690\n蓝海物流\t1012", False, Mock())

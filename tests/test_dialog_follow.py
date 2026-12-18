@@ -338,3 +338,20 @@ def test_failure_reasons_map_to_fixed_categories():
     assert planner.failure_kind("已写入前 4 行，之后焦点不在表格单元格") == "partial_input"
     assert planner.failure_kind("目标应用未及时响应，动作可能已部分生效") in ("partial_input", "app_busy")
     assert planner.failure_kind("内容已核实") is None
+
+
+def test_register_and_book_buttons_are_submits():
+    for label in ("注册", "立即注册", "立即报名", "预约", "申请退款", "Sign up", "Register"):
+        assert planner._ONE_SHOT.search(label) and planner._SUBMIT.search(label), label
+    assert not planner._ONE_SHOT.search("订阅会员通讯")  # a box, not a submit
+    turn = NS(
+        text="兴趣爱好勾选阅读和旅行，然后注册",
+        target={"title": "会员注册"},
+        runtime=NS(screen=NS(rect=None)),
+        elements={
+            1: {"role": "button", "name": "注册", "in_document": True},
+            2: {"role": "checkbox", "name": "阅读", "checked": False, "in_document": True},
+            3: {"role": "checkbox", "name": "旅行", "checked": True, "in_document": True},
+        },
+    )
+    assert planner.unticked_boxes(turn, "click_control", {"id": 1}) == ["阅读"]

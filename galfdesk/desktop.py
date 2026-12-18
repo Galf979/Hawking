@@ -194,6 +194,8 @@ def parse(call, schema=SPEC):
         args.pop("submit")
     for k, v in args.items():
         rule = spec["properties"][k]
+        if k == "keys" and isinstance(v, list) and v and all(isinstance(x, str) for x in v):
+            v = args[k] = " ".join(v)  # ["ctrl+a", "2"] is the sequence "ctrl+a 2"
         if k == "text" and call.name == "write_text" and "key_sequence" in schema:
             from .keyboard_events import validate_text
 

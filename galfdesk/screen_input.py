@@ -887,6 +887,47 @@ def _field(win, expected=None, verify=None, *, clicked_focus=False, submitting=F
         raise ValueError("未确认普通可编辑输入框，未向其他区域发送按键") from exc
 
 
+# Keys that only close or move inside a menu; Enter (which activates an item) is not one.
+_MENU_KEYS = frozenset({"esc", "escape", "up", "down", "left", "right", "home", "end"})
+
+
+def _target_popup(win):
+    """A visible menu or flyout the target window itself opened: owned by it in the same
+    process, or a classic #32768 menu on its thread."""
+    try:
+        hwnd = win["hwnd"]
+        thread, pid = win32process.GetWindowThreadProcessId(hwnd)
+        found = []
+
+        def visit(h, _):
+            if h != hwnd and gui.IsWindowVisible(h):
+                h_thread, h_pid = win32process.GetWindowThreadProcessId(h)
+                menu = gui.GetClassName(h) == "#32768" and h_thread == thread
+                if h_pid == pid and (menu or gui.GetWindow(h, C.GW_OWNER) == hwnd):
+                    found.append(h)
+            return True
+
+        gui.EnumWindows(visit, None)
+        return found[0] if found else None
+    except pywintypes.error:
+        return None
+
+
+def _menu_key_focus(win):
+    """Escape and arrow keys for a menu the target opened. Its focused item reports itself
+    offscreen and sits outside the window's tree, so the field check refused even Escape and
+    the menu could not be closed."""
+    try:
+        return _check_key_focus(win)
+    except ValueError:
+        if accessibility._native_password():
+            raise
+        popup = _target_popup(win)
+        if popup:
+            return ("menu", popup)
+        raise
+
+
 def _check_key_focus(win):
     if accessibility._native_password():
         raise ValueError("受保护的输入区域")
@@ -1043,6 +1084,18 @@ def _literal_value(api, lib, win, rid, text, replace, check):
         or not _within_window(api, node, win)
     ):
         raise ValueError("输入焦点发生改变，未写入多行文字")
+    edit_type = getattr(lib, "UIA_EditControlTypeId", None)
+    if (
+        edit_type is not None
+        and getattr(node, "CurrentControlType", None) == edit_type
+        and not accessibility._multiline(node, node.CurrentBoundingRectangle)
+    ):
+        # A table typed into a one-line box (once Excel's title-bar search) was "verified"
+        # because the box echoed it back; newlines and tabs never belong there.
+        raise ValueError(
+            "当前焦点是单行输入框，多行或分列的内容不能写进去，未输入。"
+            "要填表格先选中起始单元格（或用名称框定位）再写；要填多个字段就逐个字段写。"
+        )
     pattern = accessibility._pattern(node, lib, "Value")
     if not pattern:
         return None
@@ -1139,9 +1192,9 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
 
     if "keys" in args:
         try:
-            return keyboard_events.dispatch_chords(
-                turn, win, args, device, check, _check_key_focus, _field
-            )
+            chords = keyboard_events.validate_sequence(args["keys"])
+            focus = _menu_key_focus if chords and set(chords) <= _MENU_KEYS else _check_key_focus
+            return keyboard_events.dispatch_chords(turn, win, args, device, check, focus, _field)
         except InterruptedError as exc:
             stopped = (
                 abort.is_set()

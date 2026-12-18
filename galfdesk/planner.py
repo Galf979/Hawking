@@ -278,8 +278,8 @@ def _remember_notes(turn, notes):
 
 _ONE_SHOT = re.compile(
     r"提交|发送|发出|删除|移除|清空|支付|付款|购买|下单|结算|加入购物车|加购|确认|确定|保存|另存|发布|上传|登录|退出|关闭"
-    r"|安装|卸载|同意|允许|授权|转账|\b(?:submit|send|delete|remove|pay|buy|order|checkout|confirm|ok"
-    r"|save|publish|upload|sign ?in|log ?in|install|allow|accept)\b",
+    r"|注册|报名|预约|预订|申请|安装|卸载|同意|允许|授权|转账|\b(?:submit|send|delete|remove|pay|buy|order|checkout|confirm|ok"
+    r"|save|publish|upload|sign ?in|sign ?up|log ?in|register|enroll|install|allow|accept)\b",
     re.I,
 )
 
@@ -602,8 +602,8 @@ def _one_shot_step(turn, name, args):
 
 # Committing a form or a payment, sending or publishing: done once per page in a task.
 _SUBMIT = re.compile(
-    r"提交|报名|下单|支付|付款|购买|结算|发送|发出|发布|上传|转账|加入购物车|加购"
-    r"|\b(?:submit|send|pay|buy|order|checkout|publish|upload|add to cart)\b",
+    r"提交|报名|注册|预约|预订|申请|下单|支付|付款|购买|结算|发送|发出|发布|上传|转账|加入购物车|加购"
+    r"|\b(?:submit|send|pay|buy|order|checkout|publish|upload|add to cart|sign ?up|register|enroll)\b",
     re.I,
 )
 
