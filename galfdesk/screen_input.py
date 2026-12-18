@@ -793,6 +793,14 @@ def _editor(api, lib, win, expected, verify, clicked_focus=False, submitting=Fal
     rid = tuple(node.GetRuntimeId() or ())
     if not rid:
         raise _NoAutomation
+    inside_target = bool(
+        expected and rid != tuple(expected) and _descends_from(api, node, tuple(expected))
+    )
+    if inside_target:
+        # The focus is a part of the target: a date or time field's year, month or day
+        # segment. Keep the target's identity so typing that hops from segment to segment
+        # stays inside it; the read-back below still compares only what it can see.
+        rid = tuple(expected)
     rerouted = expected and rid != tuple(expected)
     if rerouted and not _clicked_point(clicked_focus):
         raise ValueError("输入框焦点与目标不一致")
@@ -821,7 +829,7 @@ def _editor(api, lib, win, expected, verify, clicked_focus=False, submitting=Fal
     # A click on an editor shell can mount a fresh inner text box. It has to
     # cover the exact click and have its own editable semantics. Never use
     # this exception for the subsequent read-back or submit.
-    if _clicked_point(clicked_focus):
+    if _clicked_point(clicked_focus) and not inside_target:
         if not accessibility._contains(node.CurrentBoundingRectangle, *clicked_focus):
             raise ValueError("输入焦点已离开点击位置")
         if rerouted and not (native_edit or semantic_edit):
@@ -846,6 +854,104 @@ def _editor(api, lib, win, expected, verify, clicked_focus=False, submitting=Fal
     if submitting and pattern and not matched:
         raise ValueError("输入内容与提交目标不符")
     return rid, matched
+
+
+_DATE_TEXT = re.compile(r"^\s*(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?\s*$")
+_SEGMENT = {"年": "year", "月": "month", "日": "day", "year": "year", "month": "month", "day": "day"}
+
+
+def _date_parts(text):
+    m = _DATE_TEXT.match(str(text or ""))
+    if not m:
+        return None
+    year, month, day = (int(g) for g in m.groups())
+    return {"year": f"{year:04d}", "month": f"{month:02d}", "day": f"{day:02d}"} if 1 <= month <= 12 and 1 <= day <= 31 else None
+
+
+def _segment_kind(node):
+    name = (node.CurrentName or "").strip().lower()
+    head = name.split()[0] if name.split() else ""
+    return _SEGMENT.get(head)
+
+
+def _date_order(api, lib, win):
+    """The segment order of the date field that has the focus (year, month, day in a zh-CN
+    browser; month, day, year elsewhere), or None when the focus is not a date segment."""
+    node = api.GetFocusedElement()
+    if not node or _segment_kind(node) is None or not _within_window(api, node, win):
+        return None
+    walker = api.RawViewWalker
+    parent = walker.GetParentElement(node)
+    for _ in range(3):  # the segments sit a level or two below the field
+        if not parent:
+            return None
+        kinds, child = [], walker.GetFirstChildElement(parent)
+        while child:
+            kind = _segment_kind(child)
+            if kind:
+                kinds.append(kind)
+            child = walker.GetNextSiblingElement(child)
+        if sorted(kinds) == ["day", "month", "year"]:
+            return kinds
+        parent = walker.GetParentElement(parent)
+    return None
+
+
+def _type_date(win, rid, date, order, device, check, proof):
+    """Type a date segment by segment (digits, then Right), so a six-digit year field never
+    swallows the month. The read-back compares each segment's own value."""
+    for i, kind in enumerate(order):
+        check()
+        _field(win, rid, clicked_focus=proof)
+        device.type_text(date[kind])
+        if i < len(order) - 1:
+            check()
+            device.press("right")
+    time.sleep(0.05)
+    try:
+        values = accessibility._query(_date_values, win)
+    except (accessibility.comtypes.COMError, OSError, ValueError):
+        values = None
+    return values == {k: int(v) for k, v in date.items()}
+
+
+def _date_values(api, lib, win):
+    node = api.GetFocusedElement()
+    walker = api.RawViewWalker
+    parent = walker.GetParentElement(node) if node else None
+    values = {}
+    child = walker.GetFirstChildElement(parent) if parent else None
+    while child:
+        kind = _segment_kind(child)
+        if kind:
+            pattern = accessibility._pattern(child, lib, "RangeValue")
+            try:
+                values[kind] = int(round(pattern.CurrentValue)) if pattern else None
+            except (TypeError, ValueError):
+                values[kind] = None
+        child = walker.GetNextSiblingElement(child)
+    return values
+
+
+def _descends_from(api, node, rid, depth=6):
+    """`node` lies inside the element with runtime id `rid` (a few levels at most)."""
+    walker = getattr(api, "RawViewWalker", None)
+    if walker is None:
+        return False
+    cursor = node
+    for _ in range(depth):
+        try:
+            cursor = walker.GetParentElement(cursor)
+        except Exception:  # noqa: BLE001 - a vanished element is not an ancestor
+            return False
+        if not cursor:
+            return False
+        try:
+            if tuple(cursor.GetRuntimeId() or ()) == rid:
+                return True
+        except Exception:  # noqa: BLE001
+            return False
+    return False
 
 
 def _safe_key_focus(api, lib, win):
@@ -1282,6 +1388,13 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
             result = _literal_text(win, rid, text, args.get("mode") == "replace", check)
         check()
         return result
+    if (date := _date_parts(text)) is not None:
+        try:
+            order = accessibility._query(_date_order, win)
+        except (accessibility.comtypes.COMError, OSError, ValueError):
+            order = None
+        if order:
+            return _type_date(win, rid, date, order, device, check, proof)
     started = False
     if args.get("mode") == "replace":
         device.press("ctrl+a")

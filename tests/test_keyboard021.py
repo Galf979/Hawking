@@ -522,3 +522,13 @@ def test_a_table_is_never_typed_into_a_name_box(monkeypatch):
     monkeypatch.setattr(si, "_within_window", lambda *_: True)
     with pytest.raises(ValueError, match="单行输入框"):
         si._literal_value(NS(GetFocusedElement=lambda: node), lib, WIN, TOKEN, "甲\t1\n乙\t2", False, Mock())
+
+
+def test_dates_are_split_into_segments():
+    assert si._date_parts("2026-12-23") == {"year": "2026", "month": "12", "day": "23"}
+    assert si._date_parts("2026/1/5") == {"year": "2026", "month": "01", "day": "05"}
+    assert si._date_parts("2026年12月23日") == {"year": "2026", "month": "12", "day": "23"}
+    assert si._date_parts("2026-13-01") is None and si._date_parts("周会") is None
+    assert si._segment_kind(NS(CurrentName="年 日期")) == "year"
+    assert si._segment_kind(NS(CurrentName="Month Date")) == "month"
+    assert si._segment_kind(NS(CurrentName="日期")) is None
