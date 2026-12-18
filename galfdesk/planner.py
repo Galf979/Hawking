@@ -1534,7 +1534,7 @@ class Planner:
                 if (
                     model_led
                     and controller
-                    and prepared is None
+                    and not (isinstance(cmd, dict) and cmd.get("queued"))
                     and isinstance(cmd, dict)
                     and "finish" in (cmd.get("name"), cmd.get("type"))
                     and getattr(turn, "_finish_reviewed", None) != revision
@@ -1546,7 +1546,15 @@ class Planner:
                     )
                 ):
                     turn._finish_reviewed = revision
-                    corrected = await _finish_review(turn, revision, prompt, payload, model_jpeg, cmd)
+                    review_image = model_jpeg
+                    if review_image is None and turn.target and getattr(getattr(engine.screen, "window", None), "hwnd", None):
+                        # A pipelined finish came without a picture; the reviewer needs one.
+                        try:
+                            raw = await _decision_image(turn, time.perf_counter())
+                            review_image = await asyncio.to_thread(annotate, raw, turn.snapshot, "window") if raw else None
+                        except (TimeoutError, RuntimeError, OSError, ValueError, ProtocolFailure):
+                            review_image = None
+                    corrected = await _finish_review(turn, revision, prompt, payload, review_image, cmd)
                     turn.check()
                     if corrected is not None:
                         cmd = corrected

@@ -364,3 +364,30 @@ async def test_a_spreadsheet_finish_is_reviewed_against_the_cells(turn, monkeypa
     monkeypatch.setattr(planner, "request_json", model)
     await planner.Planner(t.text).continue_task(t)
     assert "finish" not in seen  # the empty sheet did not pass as written
+
+
+@pytest.mark.asyncio
+async def test_a_pipelined_finish_is_reviewed_too(turn, monkeypatch):
+    t = turn
+    t.text = "找出订单金额大于 500 的待发货订单"
+    finish = command("finish", summary="找到两单", evidence="DD2026127、DD2026143")
+    t.pipeline.take = Mock(side_effect=[finish, None, None, None])
+    seen = []
+
+    async def apply(calls):
+        (call,) = calls
+        seen.append(call.name)
+        t.trail.append((call.name, True))
+        if call.name in ("stop", "finish"):
+            t.result = {"mode": call.name}
+        return {"ok": True, "feedback": "已执行", "verified": True}
+
+    t.apply = apply
+    t.control.need_result = True
+    model = AsyncMock(side_effect=[
+        {**command("click_control", id=1), "notes": ["DD2026131 ¥505 > 500，也符合"]},  # the review
+        *[command("stop", summary="已更正")] * 6,
+    ])
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert "复核结束结论" in model.await_args_list[0].args[0] and seen[0] == "click_control"
