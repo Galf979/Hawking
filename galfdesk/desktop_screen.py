@@ -62,6 +62,45 @@ class _Region(np.ndarray):
     """Region signatures are comparable only within one display generation."""
 
 
+def _dpi_stretch(hwnd):
+    """How much Windows enlarges this window on its monitor: a DPI-unaware or system-aware
+    window (a dialog of an older app) on a 125% display is drawn at 96 DPI and stretched."""
+    try:
+        user32, shcore = ctypes.windll.user32, ctypes.windll.shcore
+        user32.GetDpiForWindow.restype = wintypes.UINT
+        user32.MonitorFromWindow.restype = ctypes.c_void_p
+        shcore.GetDpiForMonitor.argtypes = (
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)
+        )
+        own = user32.GetDpiForWindow(wintypes.HWND(hwnd))
+        monitor = user32.MonitorFromWindow(wintypes.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+        dpi_x, dpi_y = ctypes.c_uint(), ctypes.c_uint()
+        if not own or not monitor or shcore.GetDpiForMonitor(
+            monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)  # MDT_EFFECTIVE_DPI
+        ):
+            return 1.0
+        return dpi_x.value / own
+    except (AttributeError, OSError):
+        return 1.0
+
+
+def _unstretch(hwnd, image):
+    """PrintWindow renders a stretched window at its own size into the top-left corner of the
+    on-screen-size bitmap and leaves the rest black, so the model saw a shrunken window and
+    every click check compared against the wrong pixels. Enlarge it to what the screen shows,
+    only when the DPI says so and the margins really are empty."""
+    scale = _dpi_stretch(hwnd)
+    if scale < 1.05:
+        return image
+    h, w = image.shape[:2]
+    cw, ch = round(w / scale), round(h / scale)
+    if not (0 < cw < w - 4 and 0 < ch < h - 4):
+        return image
+    if image[ch + 2 :, :].any() or image[:, cw + 2 :].any() or not image[:ch, :cw].any():
+        return image
+    return cv2.resize(image[:ch, :cw], (w, h), interpolation=cv2.INTER_LINEAR)
+
+
 def window_pixels(hwnd):
     """Offscreen render of one authorized test window, never a desktop copy."""
     import win32gui
@@ -85,7 +124,7 @@ def window_pixels(hwnd):
             ):
                 raise ProtocolFailure("无法单独渲染测试窗口")
             data = np.frombuffer(bmp.GetBitmapBits(True), np.uint8).reshape(h, w, 4)
-            return x, y, data[:, :, :3].copy()
+            return x, y, _unstretch(hwnd, data[:, :, :3].copy())
         finally:
             dst.SelectObject(old)
     finally:

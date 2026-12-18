@@ -360,3 +360,20 @@ def test_a_column_of_formulas_typed_across_a_row_is_refused():
     assert not screen_input._column_typed_as_row(["1", "2", "3"])
     with pytest.raises(ValueError, match="竖着填一列"):
         screen_input._grid_text({"hwnd": 1}, "=B2*C2\t=B3*C3\t=B4*C4", None, lambda: None)
+
+
+def test_a_dpi_stretched_window_frame_is_enlarged_to_the_screen_size(monkeypatch):
+    import numpy as np
+
+    from galfdesk import desktop_screen
+
+    frame = np.zeros((826, 1262, 3), np.uint8)
+    frame[:661, :1010] = 200  # the window drew itself at 96 DPI in the top-left corner
+    monkeypatch.setattr(desktop_screen, "_dpi_stretch", lambda hwnd: 1.25)
+    out = desktop_screen._unstretch(1, frame)
+    assert out.shape == frame.shape and out[800, 1240].any()  # no black margin left
+    monkeypatch.setattr(desktop_screen, "_dpi_stretch", lambda hwnd: 1.0)
+    assert desktop_screen._unstretch(1, frame) is frame  # an aware window is left alone
+    full = np.full((826, 1262, 3), 90, np.uint8)
+    monkeypatch.setattr(desktop_screen, "_dpi_stretch", lambda hwnd: 1.25)
+    assert desktop_screen._unstretch(1, full) is full  # margins not empty: not virtualized
