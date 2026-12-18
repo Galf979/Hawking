@@ -700,6 +700,29 @@ class VirtualTurn(DesktopTurn):
             return None
         return [{"text": line["text"][:40], "xy": line["xy"]} for line in lines[:60]] or None
 
+    def _stable_id(self, item, occurrence):
+        """The same control keeps its number for the whole task: same window, role, name,
+        label, parent and region (the k-th such control when several match). A model that
+        noted "归档 is 36" or planned with an id a few steps ago still means that control;
+        renumbering every look had cut files into the wrong folder."""
+        ids = self.__dict__.setdefault("_ids", {})
+        base = (
+            (self.target or {}).get("hwnd", 0),
+            item.get("role"),
+            item.get("name"),
+            item.get("label"),
+            item.get("parent"),
+            bool(item.get("popup")),
+            bool(item.get("in_document")),
+        )
+        occurrence[base] = occurrence.get(base, 0) + 1
+        key = (*base, occurrence[base])
+        number = ids.get(key)
+        if number is None or number in self.elements:
+            number = ids[key] = self.__dict__.get("_next_id", 1)
+            self._next_id = number + 1
+        return number
+
     def owned_popups(self, hwnd):
         """Visible menus and dropdowns the target itself opened, topmost first.
 
@@ -920,11 +943,12 @@ class VirtualTurn(DesktopTurn):
                 for item in found:
                     item["popup"] = popup
                 popup_items.extend(found)
+        occurrence = {}
         for item in [*popup_items, *items]:
             if item.get("label") and contains_key(item["label"]):
                 item.pop("label")
             if not contains_key(item["name"]):
-                self.elements[len(self.elements) + 1] = item
+                self.elements[self._stable_id(item, occurrence)] = item
         view = {
             "windows": [{"id": k, "name": summary(w)} for k, w in self.windows.items()],
             "active": active,

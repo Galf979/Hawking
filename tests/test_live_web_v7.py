@@ -174,3 +174,26 @@ async def test_a_click_that_showed_nothing_may_be_used_again_after_the_screen_mo
         assert t.dispatch_control.await_count == 2
     finally:
         await r.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_control_keeps_its_number_across_looks():
+    r = VirtualRuntime(Mock(), None, Mock(), allowed={})
+    try:
+        t = VirtualTurn(r, r.generation, text="整理文件")
+        t.target = PAGE
+        folder = dict(role="listitem", name="归档", parent="list")
+        a_file = dict(role="listitem", name="会议纪要.txt", parent="list")
+        other = dict(role="listitem", name="草稿.md", parent="list")
+        first, occ = {}, {}
+        t.elements = first
+        for item in (a_file, folder):
+            first[t._stable_id(item, occ)] = item
+        assert {e["name"]: i for i, e in first.items()} == {"会议纪要.txt": 1, "归档": 2}
+        second, occ = {}, {}
+        t.elements = second
+        for item in (other, dict(folder)):  # the folder was re-created after going back up
+            second[t._stable_id(item, occ)] = item
+        assert {e["name"]: i for i, e in second.items()} == {"草稿.md": 3, "归档": 2}
+    finally:
+        await r.shutdown()

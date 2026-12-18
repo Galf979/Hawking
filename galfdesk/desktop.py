@@ -204,12 +204,14 @@ def parse(call, schema=SPEC):
                 raise ValueError("多行或分列输入后需要复查，不能在同一步自动提交")
             continue
         if rule["type"] == NUM:
-            upper = 3000 if call.name == "wait_for" and k == "timeout_ms" else 1000
+            upper = 3000 if call.name == "wait_for" and k == "timeout_ms" else 99999 if k == "id" else 1000
             # Replies often quote numbers ("id": "40") or send 40.0: the same integer.
             if isinstance(v, str) and re.fullmatch(r"-?\d{1,7}", v.strip()):
                 v = args[k] = int(v.strip())
             elif type(v) is float and v.is_integer():
                 v = args[k] = int(v)
+            if call.name == "wait_for" and k == "timeout_ms" and type(v) is int and v > 3000:
+                v = args[k] = 3000  # the longest wait offered; a longer ask is not a wrong step
             if type(v) is not int or not -10 <= v <= upper:
                 raise ValueError("整数参数越界")
             if k == "steps" and not 1 <= abs(v) <= 10:
