@@ -434,6 +434,11 @@ class Controller:
         self.t.result = None
         self.t.verified = None
 
+    def progressed(self):
+        """A step was dispatched: refusals before it no longer count toward giving up. Five in a
+        row still end the task; five spread over a long task with work in between no longer do."""
+        self.blocked = 0
+
     def _reject(self, reason, *, rejected=None):
         t = self.t
         self.replans += 1
@@ -1099,6 +1104,7 @@ class Controller:
             self.sent.add(self.candidate)
             self.sent_views[self.candidate] = self.candidate_view
             self.sent_at[self.candidate] = self.candidate_at
+            self.progressed()
         proof = self._proof(name, args)
         if name == "write_text" and not self.write_target:
             self.unidentified_write = True

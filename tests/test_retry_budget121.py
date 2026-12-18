@@ -270,3 +270,16 @@ async def test_background_write_whose_effect_was_not_seen_does_not_stall_the_tas
     await planner.Planner(t.text).continue_task(t)
     assert ("write_text", 2) in sent  # the second field was still written
     assert not t.uncertain and t.pending_change is None
+
+
+def test_refusals_count_toward_giving_up_only_in_a_row(turn):
+    c = turn.control
+    for _ in range(5):
+        c._reject("未派发")
+    c.progressed()  # a step went through in between
+    for _ in range(5):
+        c._reject("未派发")
+    from galfdesk.runtime import ProtocolFailure
+
+    with pytest.raises(ProtocolFailure):
+        c._reject("未派发")
