@@ -1122,6 +1122,47 @@ def _column_typed_as_row(values):
     return all(b - a == 1 for a, b in zip(rows, rows[1:], strict=False))
 
 
+_OVERWRITE = re.compile(r"覆盖|替换|改成|改为|更新|重写|清空|\b(?:overwrite|replace)\b", re.I)
+
+
+def _request_text(turn):
+    return " ".join(
+        str(getattr(turn, k, "") or "") for k in ("original_request", "text", "transcript", "user_request")
+    )
+
+
+def _column_number(letters):
+    number = 0
+    for ch in letters:
+        number = number * 26 + ord(ch) - 64
+    return number
+
+
+def _column_letters(number):
+    letters = ""
+    while number:
+        number, rest = divmod(number - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def _filled_targets(sheet, block):
+    """Addresses a block typed at the active cell would overwrite, among the visible cells."""
+    match = re.match(r"^([A-Z]{1,3})([1-9][0-9]*)$", str((sheet or {}).get("active") or ""))
+    if not match:
+        return []
+    rows = sheet.get("rows") or {}
+    col0, row0 = _column_number(match.group(1)), int(match.group(2))
+    filled = []
+    for r, values in enumerate(block):
+        for c, value in enumerate(values):
+            letters = _column_letters(col0 + c)
+            current = (rows.get(str(row0 + r)) or {}).get(letters)
+            if current and str(current).strip() and str(current).strip() != str(value).strip():
+                filled.append(f"{letters}{row0 + r}")
+    return filled
+
+
 def _grid_text(win, text, device, check):
     """Enter a block into a spreadsheet: values typed, Tab between columns, Enter after a row.
 
@@ -1332,6 +1373,20 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
     if grid:
         # The active cell of a spreadsheet: values typed, Tab between columns, Enter commits
         # each row, so no cell is left in edit mode. Single values take the same path.
+        block = [row.split("\t") for row in text.rstrip("\n").split("\n")]
+        if sum(len(r) for r in block) > 1 and not _OVERWRITE.search(_request_text(turn)):
+            # A block never lands on filled cells unless the user asked to overwrite: a first
+            # step taken before any look wrote a column of formulas over the product names,
+            # and mode='replace' (now usual) skipped the start-cell check.
+            try:
+                sheet = accessibility._query(accessibility._sheet_cells, win["hwnd"])
+            except (accessibility.comtypes.COMError, OSError, ValueError):
+                sheet = None
+            if filled := _filled_targets(sheet, block):
+                raise ValueError(
+                    f"目标区域里 {'、'.join(filled[:4])} 已有内容，未覆盖。先用名称框定位到要写的空白位置"
+                    "（如 D1）再写；确实要覆盖时需要用户说明。"
+                )
         if args.get("mode") != "replace":
             try:
                 address, filled = accessibility._query(_grid_start, win)

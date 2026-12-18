@@ -394,3 +394,14 @@ def test_a_one_pixel_landing_difference_is_not_a_takeover():
     assert physical_pointer._near((100, 200), (101, 199))
     assert not physical_pointer._near((100, 200), (104, 200))  # a hand on the mouse
     assert not physical_pointer._near(None, (1, 1))
+
+
+def test_a_block_never_lands_on_filled_cells_unasked():
+    from galfdesk import screen_input as si
+
+    sheet = {"active": "A1", "rows": {"1": {"A": "商品", "B": "单价"}, "2": {"A": "商品1"}}}
+    block = [["金额"], ["=C2*B2"], ["=C3*B3"]]
+    assert si._filled_targets(sheet, block) == ["A1", "A2"]
+    assert si._filled_targets({**sheet, "active": "D1"}, block) == []  # an empty column
+    assert si._filled_targets(sheet, [["商品"]]) == []  # same value: nothing overwritten
+    assert si._column_letters(28) == "AB" and si._column_number("AB") == 28
