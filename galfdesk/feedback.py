@@ -28,6 +28,34 @@ def opened_dialog(hwnd, pid):
         return None
 
 
+def closed_dialog(turn, hwnd, pid):
+    """The step answered a dialog (OK, Save, Close) and it closed: what the turn returns to.
+
+    Only a dialog this turn followed counts (VirtualTurn._follow_dialog remembers its owner).
+    Returns feedback for the model, or None when `hwnd` was not such a dialog."""
+    owner = getattr(turn, "dialog_owner", None)
+    if not owner or owner == hwnd:
+        return None
+    try:
+        import win32gui as gui
+        import win32process
+
+        if gui.IsWindow(hwnd) and gui.IsWindowVisible(hwnd):
+            return None  # still open: not this case
+        if (
+            not gui.IsWindow(owner)
+            or not gui.IsWindowVisible(owner)
+            or win32process.GetWindowThreadProcessId(owner)[1] != pid
+        ):
+            return None
+        if not gui.IsWindowEnabled(owner) and (title := opened_dialog(owner, pid)):
+            # Save As answered with Save opened "replace the existing file?".
+            return f"对话框已关闭，又弹出了对话框“{title}”，请按最新画面处理它"
+        return f"对话框已关闭，回到“{(gui.GetWindowText(owner) or '原窗口')[:30]}”，请按最新画面继续"
+    except Exception:  # noqa: BLE001 - a vanished window is simply no answer
+        return None
+
+
 def footprint(turn, name, args):
     node = turn.elements.get(args.get("id"))
     if name in ("click_control", "click_point"):
@@ -179,6 +207,10 @@ class Watch:
                 # The step opened a modal dialog of the same app (a warning, a confirmation):
                 # that is its visible result, and the next look follows the dialog.
                 return f"弹出了对话框“{dialog}”，请按最新画面处理它"
+            if not win and (closed := closed_dialog(turn, self.hwnd, self.pid)):
+                # Clicking OK in Excel's circular-reference warning, or Save in Save As, closes
+                # the bound dialog. That ended the whole task as a "changed window".
+                return closed
             if not win or win["pid"] != self.pid or r.io.target != self.hwnd:
                 raise ProtocolFailure("验证过程中目标窗口已变化，未向其他程序补发操作")
             if self.changed(win, {}):

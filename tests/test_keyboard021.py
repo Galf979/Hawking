@@ -144,6 +144,7 @@ def test_sequence_never_emits_second_chord_after_new_instruction(turn, monkeypat
     device.press.side_effect = lambda _: setattr(turn, "speech_revision", 3)
     monkeypatch.setattr(si, "NativeDesktop", lambda: device)
     monkeypatch.setattr(si, "_check_key_focus", lambda _: TOKEN)
+    monkeypatch.setattr(si, "_sheet_key_focus", lambda _: TOKEN)  # moving keys use the sheet check
     with pytest.raises(InterruptedError):
         si._keys.__wrapped__(turn, WIN, None, {"keys": "home shift+end"}, 2, threading.Event())
     device.press.assert_called_once_with("home")
@@ -552,3 +553,37 @@ def test_a_calculator_percent_key_is_shift_5():
 
     assert kb.validate_sequence("1 5 percent equals")[-2:] == ("shift+5", "plus")
     assert kb.validate_sequence("1 5 %") == ("1", "5", "shift+5")
+
+
+def test_moving_keys_go_on_while_the_active_cell_changes(turn, monkeypatch):
+    # Each arrow key focuses another cell of the same sheet: that is the keys' effect, not a
+    # lost focus. "ctrl+home down down" stopped after ctrl+home.
+    pressed = []
+    device = Mock()
+    device.press.side_effect = pressed.append
+    monkeypatch.setattr(si, "NativeDesktop", lambda: device)
+    monkeypatch.setattr(si, "_check_key_focus", lambda _: (44, len(pressed)))  # a new cell per key
+    monkeypatch.setattr(si.accessibility, "_query", lambda fn, *a: fn is si._grid_cell)
+    si._keys.__wrapped__(turn, WIN, None, {"keys": "ctrl+home down down"}, 2, threading.Event())
+    assert [c.args[0] for c in device.press.call_args_list] == ["ctrl+home", "down", "down"]
+
+
+def test_moving_keys_outside_a_sheet_still_stop_when_the_focus_moves(turn, monkeypatch):
+    pressed = []
+    device = Mock()
+    device.press.side_effect = pressed.append
+    monkeypatch.setattr(si, "NativeDesktop", lambda: device)
+    monkeypatch.setattr(si, "_check_key_focus", lambda _: (44, len(pressed)))
+    monkeypatch.setattr(si.accessibility, "_query", lambda fn, *a: False)
+    with pytest.raises(si.PartialInput, match="部分送达"):
+        si._keys.__wrapped__(turn, WIN, None, {"keys": "down down"}, 2, threading.Event())
+    device.press.assert_called_once_with("down")
+
+
+def test_a_key_that_is_not_a_move_keeps_the_cell_check(turn, monkeypatch):
+    device = Mock()
+    monkeypatch.setattr(si, "NativeDesktop", lambda: device)
+    monkeypatch.setattr(si, "_check_key_focus", lambda _: TOKEN)
+    monkeypatch.setattr(si, "_sheet_key_focus", deny)
+    si._keys.__wrapped__(turn, WIN, None, {"keys": "f2"}, 2, threading.Event())
+    device.press.assert_called_once_with("f2")

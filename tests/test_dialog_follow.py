@@ -364,3 +364,61 @@ def test_a_word_inside_other_text_is_not_a_box_to_tick():
     assert planner.wanted_on("阅读", request) and planner.wanted_on("旅行", request)
     assert planner.wanted_on("订阅会员通讯", request)
     assert not planner.wanted_on("摄影", request)
+
+
+@pytest.mark.asyncio
+async def test_answering_a_dialog_is_a_result_not_a_lost_window(desk, monkeypatch):
+    from galfdesk import feedback
+
+    turn, state, bound = desk
+    await virtual.VirtualTurn._follow_dialog(turn)
+    assert turn.dialog_owner == 10
+    del state["visible"][20]  # OK in the circular-reference warning closed it
+    state["enabled"][10] = True
+    assert feedback.closed_dialog(turn, 20, 7) == "对话框已关闭，回到“季度营收.xlsx - Excel”，请按最新画面继续"
+    turn.runtime.io.target = 20
+    turn.target = {"hwnd": 20, "pid": 7}
+    turn.allowed = lambda h: None if h == 20 else {"hwnd": h}
+    turn.check = lambda: None
+    watch = feedback.Watch(20, 7, "Microsoft Excel", frozenset(), None, "click_control", False)
+    monkeypatch.setattr(feedback.asyncio, "sleep", _no_wait)
+    assert (await watch.poll(turn)).startswith("对话框已关闭")
+
+
+async def _no_wait(_):
+    return None
+
+
+@pytest.mark.asyncio
+async def test_a_window_lost_without_a_followed_dialog_still_stops(desk, monkeypatch):
+    from galfdesk import feedback
+    from galfdesk.runtime import ProtocolFailure
+
+    turn, state, bound = desk
+    turn.runtime.io.target = 20
+    turn.allowed = lambda h: None
+    turn.check = lambda: None
+    del state["visible"][20]
+    watch = feedback.Watch(20, 7, "另存为", frozenset(), None, "click_control", False)
+    monkeypatch.setattr(feedback.asyncio, "sleep", _no_wait)
+    with pytest.raises(ProtocolFailure):
+        await watch.poll(turn)
+
+
+@pytest.mark.asyncio
+async def test_a_dialog_that_opens_the_next_one_is_followed_there(desk, monkeypatch):
+    from galfdesk import feedback
+
+    turn, state, bound = desk
+    await virtual.VirtualTurn._follow_dialog(turn)  # Save As
+    del state["visible"][20]
+    state["visible"][30] = True
+    state["enabled"][30] = True
+    state["pid"][30] = 7
+    monkeypatch.setattr(virtual.gui, "GetWindow", lambda h, kind: 30 if (h, kind) == (10, 6) else 0)
+    monkeypatch.setattr(
+        virtual.gui, "GetWindowText", lambda h: {10: "季度营收.xlsx - Excel", 30: "确认另存为"}[h]
+    )
+    assert "又弹出了对话框“确认另存为”" in feedback.closed_dialog(turn, 20, 7)
+    await virtual.VirtualTurn._follow_dialog(turn)
+    assert bound == [20, 30] and turn.dialog_owner == 10

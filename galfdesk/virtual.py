@@ -816,6 +816,21 @@ class VirtualTurn(DesktopTurn):
                 return
             owner = getattr(self, "dialog_owner", None)
             if owner and (not h or not gui.IsWindow(h) or not gui.IsWindowVisible(h)):
+                if gui.IsWindow(owner) and not gui.IsWindowEnabled(owner):
+                    # The answered dialog opened the next one (Save As, then "replace?").
+                    popup = gui.GetWindow(owner, 6)  # GW_ENABLEDPOPUP
+                    if (
+                        popup
+                        and popup != owner
+                        and gui.IsWindowVisible(popup)
+                        and win32process.GetWindowThreadProcessId(popup)[1]
+                        == win32process.GetWindowThreadProcessId(owner)[1]
+                        and (win := self.allowed(popup))
+                    ):
+                        await r.focus(self, win)
+                        self.dialog_switch = (h, popup)
+                        self.event("target", "已切换到弹出的对话框 " + gui.GetWindowText(popup)[:40])
+                        return
                 if gui.IsWindow(owner) and gui.IsWindowEnabled(owner) and (win := self.allowed(owner)):
                     await r.focus(self, win)
                     self.dialog_switch = (h, owner)

@@ -1050,6 +1050,26 @@ def _check_key_focus(win):
         return _native_focus(win)
 
 
+def _sheet_move(chord):
+    """Arrow, Home/End, Page, Tab and Enter keys, alone or with Ctrl/Shift."""
+    *mods, key = chord.split("+")
+    return set(mods) <= {"ctrl", "shift"} and key in (*keyboard_events._MOVEMENT, "tab", "enter", "return")
+
+
+def _sheet_key_focus(win):
+    """Focus token for moving keys. In a spreadsheet every arrow key focuses another cell, so
+    the sheet, not the cell, must keep the focus: "ctrl+home down down" stopped after the
+    first key as a lost focus. A key that leaves the sheet (a dialog, the ribbon) still
+    changes the token. Elsewhere this is the focused control itself."""
+    token = _check_key_focus(win)
+    try:
+        if accessibility._query(_grid_cell, win):
+            return ("sheet", win["hwnd"])
+    except (accessibility.comtypes.COMError, OSError, ValueError):
+        pass
+    return token
+
+
 # Spreadsheet grid cells. Excel accepts ValuePattern.SetValue on a cell and reads the new text
 # back through UIA, but the cell itself stays empty: a false success. Type into them instead.
 _GRID_CELLS = frozenset({"XLSpreadsheetCell"})
@@ -1129,6 +1149,7 @@ def _column_typed_as_row(values):
     return all(b - a == 1 for a, b in zip(rows, rows[1:], strict=False))
 
 
+_NAME_BOX = re.compile(r"^\s*(?:名称框|Name Box)\s*$", re.I)
 _OVERWRITE = re.compile(r"覆盖|替换|改成|改为|更新|重写|清空|\b(?:overwrite|replace)\b", re.I)
 
 
@@ -1168,6 +1189,87 @@ def _filled_targets(sheet, block):
             if current and str(current).strip() and str(current).strip() != str(value).strip():
                 filled.append(f"{letters}{row0 + r}")
     return filled
+
+
+_FORMULA_STRING = re.compile(r'"[^"]*"')
+_FORMULA_RANGE = re.compile(
+    r"(?<![A-Za-z0-9_!.$])\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})\s*:\s*\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})"
+    r"(?![0-9A-Za-z_(])"
+)
+_FORMULA_COLUMNS = re.compile(r"(?<![A-Za-z0-9_!.$])\$?([A-Za-z]{1,3})\s*:\s*\$?([A-Za-z]{1,3})(?![0-9A-Za-z_(])")
+_FORMULA_CELL = re.compile(r"(?<![A-Za-z0-9_!.$])\$?([A-Za-z]{1,3})(\$?)([1-9][0-9]{0,6})(?![0-9A-Za-z_(!])")
+
+
+def _formula_landing(start, block):
+    """Why formulas typed from the active cell `start` would land wrong, or "".
+
+    A formula whose own cell is in what it refers to is a circular reference (=SUM(D2:D11)
+    typed into D11). Row formulas that all refer to the row next to where they land
+    (=B2*C2 in D1, =B3*C3 in D2) mean the block starts one cell off: a header was
+    forgotten, or the start cell is wrong. Both were seen to wreck a whole column."""
+    match = re.match(r"^([A-Z]{1,3})([1-9][0-9]*)$", str(start or ""))
+    if not match:
+        return ""
+    col0, row0 = _column_number(match.group(1)), int(match.group(2))
+    shifted = []
+    circular = ""
+    for r, values in enumerate(block):
+        for c, value in enumerate(values):
+            value = str(value).strip()
+            if not value.startswith("="):
+                continue
+            col, row = col0 + c, row0 + r
+            here = f"{_column_letters(col)}{row}"
+            body = _FORMULA_STRING.sub('""', value[1:])
+            own = any(
+                min(_column_number(a.upper()), _column_number(b.upper()))
+                <= col
+                <= max(_column_number(a.upper()), _column_number(b.upper()))
+                and min(int(r1), int(r2)) <= row <= max(int(r1), int(r2))
+                for a, r1, b, r2 in _FORMULA_RANGE.findall(body)
+            )
+            rest = _FORMULA_RANGE.sub(" ", body)
+            own = own or any(
+                min(_column_number(a.upper()), _column_number(b.upper()))
+                <= col
+                <= max(_column_number(a.upper()), _column_number(b.upper()))
+                for a, b in _FORMULA_COLUMNS.findall(rest)
+            )
+            cells = _FORMULA_CELL.findall(_FORMULA_COLUMNS.sub(" ", rest))
+            own = own or any(_column_number(a.upper()) == col and int(n) == row for a, _, n in cells)
+            if own and not circular:
+                circular = f"{value} 会落在 {here}，引用到了 {here} 自己（循环引用）"
+            relative = {int(n) for _, dollar, n in cells if not dollar}
+            if rest == body and len(relative) == 1:
+                ref = relative.pop()
+                shifted.append((ref - row, value, here, ref))
+    offsets = {k for k, *_ in shifted}
+    if len(shifted) >= 2 and len(offsets) == 1 and abs(next(iter(offsets))) == 1:
+        k, value, here, ref = shifted[0]
+        first = f"{_column_letters(col0)}{row0 + k}"
+        hint = (
+            f"如果 {start} 该放表头，先单独写表头；这组公式应从 {first} 开始。"
+            if k > 0
+            else f"这组公式应从 {first} 开始。"
+        )
+        return (
+            f"未写入：这组公式整体错开了 1 行。从 {start} 开始写，{value} 会落在 {here}，"
+            f"引用的却是第 {ref} 行。{hint}" + (f"另外 {circular}。" if circular else "")
+        )
+    if circular:
+        return f"未写入：{circular}。这次从 {start} 开始写；核对起始单元格和引用范围再写。"
+    return ""
+
+
+def _landing(start, block):
+    """The range a block typed from `start` fills, e.g. "D1:D11"."""
+    match = re.match(r"^([A-Z]{1,3})([1-9][0-9]*)$", str(start or ""))
+    if not match:
+        return None
+    col0, row0 = _column_number(match.group(1)), int(match.group(2))
+    width = max((len(r) for r in block), default=1)
+    end = f"{_column_letters(col0 + width - 1)}{row0 + len(block) - 1}"
+    return start if end == start else f"{start}:{end}"
 
 
 def _grid_text(win, text, device, check):
@@ -1351,7 +1453,13 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
     if "keys" in args:
         try:
             chords = keyboard_events.validate_sequence(args["keys"])
-            focus = _menu_key_focus if chords and set(chords) <= _MENU_KEYS else _check_key_focus
+            focus = (
+                _menu_key_focus
+                if chords and set(chords) <= _MENU_KEYS
+                else _sheet_key_focus
+                if chords and all(_sheet_move(c) for c in chords)
+                else _check_key_focus
+            )
             return keyboard_events.dispatch_chords(turn, win, args, device, check, focus, _field)
         except InterruptedError as exc:
             stopped = (
@@ -1382,18 +1490,25 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
         # The active cell of a spreadsheet: values typed, Tab between columns, Enter commits
         # each row, so no cell is left in edit mode. Single values take the same path.
         block = [row.split("\t") for row in text.rstrip("\n").split("\n")]
-        if sum(len(r) for r in block) > 1 and not _OVERWRITE.search(_request_text(turn)):
-            # A block never lands on filled cells unless the user asked to overwrite: a first
-            # step taken before any look wrote a column of formulas over the product names,
-            # and mode='replace' (now usual) skipped the start-cell check.
-            # The cells come from the last look (no fresh read of the whole grid right before
-            # typing: that load itself kept Excel busy); only the active cell is asked again.
-            seen = (getattr(turn, "snapshot", None) or {}).get("sheet") or {}
+        cells = sum(len(r) for r in block)
+        protect = cells > 1 and not _OVERWRITE.search(_request_text(turn))
+        formulas = any(str(v).strip()[:1] == "=" for row in block for v in row)
+        start = None
+        if cells > 1 or formulas:
+            # Only the active cell is asked again (no fresh read of the whole grid right
+            # before typing: that load itself kept Excel busy).
             try:
                 focus = accessibility._query(accessibility._focused_field, win["hwnd"]) or {}
             except (accessibility.comtypes.COMError, OSError, ValueError):
                 focus = {}
-            sheet = {"active": focus.get("address"), "rows": seen.get("rows") or {}} if seen else None
+            start = focus.get("address")
+        if protect:
+            # A block never lands on filled cells unless the user asked to overwrite: a first
+            # step taken before any look wrote a column of formulas over the product names,
+            # and mode='replace' (now usual) skipped the start-cell check.
+            # The cells come from the last look.
+            seen = (getattr(turn, "snapshot", None) or {}).get("sheet") or {}
+            sheet = {"active": start, "rows": seen.get("rows") or {}} if seen else None
             if filled := _filled_targets(sheet, block):
                 raise ValueError(
                     f"目标区域里 {'、'.join(filled[:4])} 已有内容，未覆盖。先用名称框定位到要写的空白位置"
@@ -1410,10 +1525,14 @@ def _keys(turn, win, elem, args, revision, abort, clicked_focus=False):
                     f"活动单元格 {address} 已有内容，未覆盖。先在名称框写入目标单元格地址（如 D1）并回车再写；"
                     "确需覆盖时用 mode='replace'。"
                 )
+        if formulas and (wrong := _formula_landing(start, block)):
+            raise ValueError(wrong)
         device._guard()
         check()
         result = _grid_text(win, text, device, check)
         check()
+        if start:
+            turn._grid_landing = _landing(start, block)
         return result
     expected = (elem or {}).get("runtime_id") if "id" in args else None
     click = getattr(turn, "_clicked_focus", None)
@@ -1598,6 +1717,7 @@ async def keyboard_action(turn, name, args, elem):
     await r.before_action(turn)
     turn.dispatch_check()
     r.io.last_value_verified = False
+    turn._grid_landing = None
     abort = threading.Event()
     idle = getattr(r, "input_idle", None)
     if idle is None:
@@ -1623,6 +1743,14 @@ async def keyboard_action(turn, name, args, elem):
     if name == "write_text":
         turn.last_write = (h, None, args["text"])
         suffix = "，已按回车，请核对结果" if args.get("submit") == "enter" else ""
+        if landing := getattr(turn, "_grid_landing", None):
+            rows = landing.count(":") and len(args["text"].rstrip("\n").split("\n"))
+            return f"已写入表格 {landing}" + (f"（{rows} 行，逐行回车提交）" if rows else "") + "，请用 view.sheet 逐格核对"
+        if _NAME_BOX.match(str((elem or {}).get("name") or "")) and args.get("submit") == "enter":
+            return (
+                f"已在名称框输入“{str(args['text'])[:20]}”并回车：只是把活动单元格定位过去，"
+                "没有改动任何单元格的内容"
+            )
         return ("内容已核实" if verified else "已在原窗口输入，请从界面核对文字") + suffix
     if clip == "paste":
         if not getattr(turn, "_pasted_clipboard", False):

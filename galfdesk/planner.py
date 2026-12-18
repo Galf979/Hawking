@@ -37,10 +37,24 @@ def _decode_response(response):
     text = choice["message"]["content"]
     if not isinstance(text, str) or not text.strip():
         raise DecisionError("empty")
-    obj = json.loads(text)
+    obj = _loads(text)
+    if isinstance(obj, list) and obj and all(isinstance(a, dict) for a in obj):
+        obj = {"actions": obj}  # a bare list of steps is a batch
     if not isinstance(obj, dict) or not obj:
         raise DecisionError("format")
     return obj
+
+
+def _loads(text):
+    """JSON of a reply. A reply wrapped whole in a ```json fence is unwrapped. Anything else
+    around or after the object stays invalid: a prefix of a malformed reply never runs."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        body = text.strip()
+        if body.startswith("```") and body.endswith("```") and "\n" in body:
+            return json.loads(body.split("\n", 1)[1].rsplit("```", 1)[0])
+        raise
 
 
 async def _post(key, system, payload, jpeg, limit, seconds):
@@ -370,6 +384,32 @@ def _hoist_again(cmd, schema=None):
     return cmd
 
 
+def _infer_name(cmd, toolset, turn):
+    """{"arguments": {"id": 73}, "remaining": "关闭循环引用提示"} names no tool. It was taken
+    as a look twice in a row. When the arguments fit exactly one tool, use it: a bare control
+    id is a click, text is a write, keys are keys. The tool's own checks still apply."""
+    if cmd.get("name") or cmd.get("actions"):
+        return cmd
+    args = cmd.get("arguments")
+    if not isinstance(args, dict) or not args:
+        return cmd
+    given = set(args)
+    if (
+        given <= {"id", "button", "modifiers"}
+        and type(args.get("id")) is int
+        and args["id"] in (getattr(turn, "elements", None) or {})
+        and "click_control" in toolset
+    ):
+        return {**cmd, "name": "click_control"}
+    if "text" in given and given <= {"text", "id", "mode", "submit", "x", "y"} and "write_text" in toolset:
+        return {**cmd, "name": "write_text"}
+    if given == {"keys"}:
+        for name in ("key_sequence", "press"):
+            if name in toolset:
+                return {**cmd, "name": name}
+    return cmd
+
+
 def _status_only(cmd, toolset):
     """A reply that only reports (remaining/notes/relation, no tool) after "先观察" feedback
     is an observation, not an invalid tool call."""
@@ -403,6 +443,48 @@ def _alias_arguments(cmd, schema):
     return {**cmd, "arguments": fixed}
 
 
+def _moving_only(keys):
+    """Arrow, Home/End, Page and Tab keys (with Ctrl/Shift) only: they move, never act."""
+    from .keyboard_events import _MOVEMENT, normalize_chord
+
+    try:
+        chords = [normalize_chord(k) for k in str(keys).split()]
+    except ValueError:
+        return False
+    for chord in chords:
+        *mods, key = chord.split("+")
+        if not (set(mods) <= {"ctrl", "shift"} and key in (*_MOVEMENT, "tab")):
+            return False
+    return bool(chords)
+
+
+def _merge_keys(turn, planned):
+    """[press down, press down, press down] in one batch is one intention: send it as one
+    key sequence. Sent one by one, the second "down" was refused as a blind repeat."""
+    from .keyboard_events import MAX_CHORDS
+
+    schema = getattr(turn, "schema", None) or {}
+    merged = []
+    for step in planned:
+        prev = merged[-1] if merged else None
+        if (
+            prev
+            and step["name"] in ("press", "key_sequence")
+            and prev["name"] in ("press", "key_sequence")
+            and set(step["arguments"]) == {"keys"}
+            and set(prev["arguments"]) == {"keys"}
+            and _moving_only(step["arguments"]["keys"])
+            and _moving_only(prev["arguments"]["keys"])
+            and len((prev["arguments"]["keys"] + " " + step["arguments"]["keys"]).split()) <= MAX_CHORDS
+        ):
+            keys = f"{prev['arguments']['keys'].strip()} {step['arguments']['keys'].strip()}"
+            name = "key_sequence" if "key_sequence" in schema or not schema else prev["name"]
+            merged[-1] = {**prev, "name": name, "arguments": {"keys": keys}}
+            continue
+        merged.append(step)
+    return merged
+
+
 def _split_batch(turn, cmd):
     """A decision may plan up to five steps that need no intermediate look: fill fields,
     press keys. Returns the first step; the rest wait in a queue bound to the current page
@@ -430,6 +512,7 @@ def _split_batch(turn, cmd):
         )
         for a in steps
     ]
+    planned = _merge_keys(turn, planned)
     whole = list(planned)
     for i, step in enumerate(planned):
         node = step["arguments"].get("id")
@@ -1613,6 +1696,7 @@ class Planner:
             cmd = _hoist_arguments(cmd, turn.schema)
             cmd = _hoist_again(cmd, turn.schema)
             cmd = _alias_arguments(cmd, turn.schema)
+            cmd = _infer_name(cmd, toolset, turn)
             cmd = _status_only(cmd, toolset)
             name = cmd.get("name")
             args = cmd.get("arguments", {})
