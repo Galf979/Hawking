@@ -154,3 +154,23 @@ def test_return_focus_only_after_app_initiated_switch(monkeypatch, variant):
         assert outcome == ("restored" if variant == "ok" else "declined")
     else:
         api.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_click_that_showed_nothing_may_be_used_again_after_the_screen_moves_on(monkeypatch):
+    r = VirtualRuntime(Mock(), None, Mock(), allowed={})
+    try:
+        t = VirtualTurn(r, r.generation, text="保存后再改一处再保存")
+        other = dict(LINK, name="下一项", runtime_id=(42, 4))
+        t.elements = {8: LINK, 9: other}
+        t.target = PAGE
+        t.unverified.add(footprint(t, "click_control", {"id": 8}))
+        moved = NS(poll=AsyncMock(return_value="页面标题已变化"))
+        monkeypatch.setattr(Watch, "begin", AsyncMock(return_value=moved))
+        t.dispatch_control = AsyncMock(return_value="已点击")
+        await t.operate("click_control", {"id": 9})  # this one visibly changed the page
+        assert not t.unverified
+        await t.operate("click_control", {"id": 8})
+        assert t.dispatch_control.await_count == 2
+    finally:
+        await r.shutdown()

@@ -2304,6 +2304,10 @@ class VirtualTurn(DesktopTurn):
             self.check()
             if evidence:
                 self.pending_change = None
+                # The screen moved on: a control whose earlier click showed nothing may be the
+                # right next step now (save again after more edits). Exact replays of submits
+                # stay refused by the per-page commit guard.
+                self.unverified.clear()
                 result = evidence if scrolling else result.rstrip("。") + "。" + evidence
             elif r.system_pointer and name in ("write_text", "click_point", "click_control"):
                 # Physical foreground SendInput already delivered the keystrokes/click to the OS queue;
