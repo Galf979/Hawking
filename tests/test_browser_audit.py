@@ -7,7 +7,7 @@ from unittest.mock import Mock, mock_open
 
 import pytest
 
-import native_web_check as audit
+from tools import native_web_check as audit
 
 
 @pytest.fixture(autouse=True)
