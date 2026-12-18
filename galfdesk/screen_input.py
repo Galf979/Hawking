@@ -1084,10 +1084,13 @@ def _literal_value(api, lib, win, rid, text, replace, check):
         or not _within_window(api, node, win)
     ):
         raise ValueError("输入焦点发生改变，未写入多行文字")
-    edit_type = getattr(lib, "UIA_EditControlTypeId", None)
+    one_line = {
+        getattr(lib, "UIA_EditControlTypeId", None),
+        getattr(lib, "UIA_ComboBoxControlTypeId", None),  # an editable combo: Excel's name box
+    } - {None}
     if (
-        edit_type is not None
-        and getattr(node, "CurrentControlType", None) == edit_type
+        one_line
+        and getattr(node, "CurrentControlType", None) in one_line
         and not accessibility._multiline(node, node.CurrentBoundingRectangle)
     ):
         # A table typed into a one-line box (once Excel's title-bar search) was "verified"

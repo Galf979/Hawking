@@ -505,3 +505,20 @@ def test_a_table_is_never_typed_into_a_one_line_box(monkeypatch):
     monkeypatch.setattr(si, "_within_window", lambda *_: True)
     with pytest.raises(ValueError, match="单行输入框"):
         si._literal_value(api, lib, WIN, TOKEN, "星辰科技\t1690\n蓝海物流\t1012", False, Mock())
+
+
+def test_a_table_is_never_typed_into_a_name_box(monkeypatch):
+    lib = NS(UIA_EditControlTypeId=50004, UIA_ComboBoxControlTypeId=50003)
+    node = NS(
+        CurrentIsPassword=False,
+        CurrentIsEnabled=True,
+        CurrentIsOffscreen=False,
+        CurrentClassName="",
+        CurrentControlType=50003,
+        CurrentBoundingRectangle=NS(left=0, top=0, right=90, bottom=24),
+        CurrentAriaProperties="",
+        GetRuntimeId=lambda: TOKEN,
+    )
+    monkeypatch.setattr(si, "_within_window", lambda *_: True)
+    with pytest.raises(ValueError, match="单行输入框"):
+        si._literal_value(NS(GetFocusedElement=lambda: node), lib, WIN, TOKEN, "甲\t1\n乙\t2", False, Mock())
