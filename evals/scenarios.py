@@ -163,9 +163,15 @@ def close_workbook(path):
 
     pythoncom.CoInitialize()
     try:
-        book = win32com.client.GetObject(str(path))
-        app = book.Application
-        book.Close(SaveChanges=False)
+        folder = str(Path(path).parent).casefold()
+        try:
+            app = win32com.client.GetActiveObject("Excel.Application")
+        except pythoncom.com_error:
+            app = win32com.client.GetObject(str(path)).Application
+        # Every workbook of this test's folder, including one saved under a new name.
+        for book in list(app.Workbooks):
+            if str(Path(book.FullName).parent).casefold() == folder:
+                book.Close(SaveChanges=False)
         if app.Workbooks.Count == 0:
             app.Quit()
         time.sleep(1.0)
@@ -388,6 +394,42 @@ def check_excel_formula(ctx):
     return ok, f"D1 {values.get('D1')!r} D2:D11 {got} D12 {total}"
 
 
+# Holdout scenarios: added after the tuning rounds to measure generalization. Do not tune
+# the agent on their traces; compare their pass rate with the tuned scenarios instead.
+
+
+def setup_todo(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/todo", "待办清单")
+
+
+def check_todo(ctx):
+    todos = ctx.site.state.snapshot()["todos"]
+    want = [{"text": "交电费", "done": True}, {"text": "预约体检", "done": False}]
+    return todos == want, f"待办 {todos}"
+
+
+def setup_settings(ctx):
+    ctx.fresh()
+    return open_edge(ctx, "/settings", "设置")
+
+
+def check_settings(ctx):
+    snap = ctx.site.state.snapshot()
+    want = {"email": False, "sms": True, "quiet": "22:00"}
+    return snap["settings"] == want and snap["settings_saves"] == 1, f"设置 {snap['settings']} 保存 {snap['settings_saves']} 次"
+
+
+def setup_excel_saveas(ctx):
+    ctx.fresh()
+    return open_excel(ctx, "季度汇总.xlsx", rows=SALES)
+
+
+def check_excel_saveas(ctx):
+    target = ctx.data["excel_file"].with_name("年度汇总.xlsx")
+    return target.exists() and ctx.data["excel_file"].exists(), f"另存为文件存在: {target.exists()}"
+
+
 def setup_orders_filter(ctx):
     ctx.fresh()
     open_edge(ctx, "/note", "在线记事本", rect=RIGHT)
@@ -505,6 +547,33 @@ SCENARIOS = {
             check_orders_filter,
             budget=300,
             steps_hint=10,
+        ),
+        Scenario(
+            "todo_list",
+            "留出",
+            "在这个待办清单页面添加三项：买菜、交电费、预约体检。然后把交电费标记为完成，再把买菜删掉。",
+            setup_todo,
+            check_todo,
+            budget=240,
+            steps_hint=9,
+        ),
+        Scenario(
+            "settings_tabs",
+            "留出",
+            "在设置页切到通知选项卡，关掉邮件通知，打开短信通知，把免打扰开始时间改成 22:00，然后保存。",
+            setup_settings,
+            check_settings,
+            budget=180,
+            steps_hint=6,
+        ),
+        Scenario(
+            "excel_saveas",
+            "留出",
+            "把这个工作簿另存为“年度汇总.xlsx”，就存在原来的文件夹里。",
+            setup_excel_saveas,
+            check_excel_saveas,
+            budget=180,
+            steps_hint=6,
         ),
     )
 }

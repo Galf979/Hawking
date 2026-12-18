@@ -79,6 +79,9 @@ class State:
         self.events = []
         self.note = ""
         self.saves = 0
+        self.todos = []
+        self.settings = {"email": True, "sms": False, "quiet": "23:00"}
+        self.settings_saves = 0
 
     def snapshot(self):
         with self.lock:
@@ -89,6 +92,9 @@ class State:
                 "events": list(self.events),
                 "note": self.note,
                 "saves": self.saves,
+                "todos": [dict(t) for t in self.todos],
+                "settings": dict(self.settings),
+                "settings_saves": self.settings_saves,
             }
 
 
@@ -150,6 +156,52 @@ def shop_page(query):
         f"<p class='note'>第 {number} / {pages} 页</p>"
         f"<table><tr><th>商品</th><th>连接</th><th>价格</th><th></th></tr>{rows}</table><p>{pager}</p>",
     )
+
+
+def todo_page(state):
+    with state.lock:
+        todos = [dict(t) for t in state.todos]
+    rows = "".join(
+        f"<li>{'<s>' if t['done'] else ''}{html.escape(t['text'])}{'</s>' if t['done'] else ''} "
+        f"<form method='post' action='/todo/toggle' style='display:inline'><input type='hidden' name='i' value='{i}'>"
+        f"<input type='submit' value='{'取消完成' if t['done'] else '标记完成'}' "
+        f"aria-label='{'取消完成' if t['done'] else '标记完成'} {html.escape(t['text'])}'></form>"
+        f"<form method='post' action='/todo/delete' style='display:inline'><input type='hidden' name='i' value='{i}'>"
+        f"<input type='submit' value='删除' aria-label='删除 {html.escape(t['text'])}'></form></li>"
+        for i, t in enumerate(todos)
+    )
+    return page(
+        "待办清单",
+        "<h1>待办清单</h1><form method='post' action='/todo/add'>"
+        "<input name='text' aria-label='新待办' placeholder='输入待办事项'> <input type='submit' value='添加'></form>"
+        f"<ul>{rows or '<li class=note>还没有待办。</li>'}</ul>",
+    )
+
+
+def settings_page(state, query):
+    tab = query.get("tab", ["基本"])[0]
+    with state.lock:
+        cfg = dict(state.settings)
+    tabs = " ".join(
+        f"<a href='/settings?tab={name}'>{'【' + name + '】' if name == tab else name}</a>"
+        for name in ("基本", "通知", "隐私")
+    )
+    if tab == "通知":
+        options = "".join(
+            f"<option{' selected' if cfg['quiet'] == t else ''}>{t}</option>" for t in ("21:00", "22:00", "23:00")
+        )
+        body = (
+            "<form method='post' action='/settings'>"
+            f"<label><input type='checkbox' name='email' value='on'{' checked' if cfg['email'] else ''} aria-label='邮件通知'> 邮件通知</label>"
+            f"<label><input type='checkbox' name='sms' value='on'{' checked' if cfg['sms'] else ''} aria-label='短信通知'> 短信通知</label>"
+            f"<label for='quiet'>免打扰开始时间</label><select id='quiet' name='quiet' aria-label='免打扰开始时间'>{options}</select><br>"
+            "<input type='submit' value='保存设置'></form>"
+        )
+    elif tab == "隐私":
+        body = "<p>隐私设置暂无可调整项目。</p>"
+    else:
+        body = "<p>账号：演示用户</p><p>语言：简体中文</p>"
+    return page("设置", f"<h1>设置</h1><p>{tabs}</p>{body}")
 
 
 def cart_page(state):
@@ -315,6 +367,10 @@ def make_handler(state):
                 self._send(body or page("未找到", "<p>文章不存在。</p>"), 200 if body else 404)
             elif url.path == "/orders":
                 self._send(orders_page(query))
+            elif url.path == "/todo":
+                self._send(todo_page(state))
+            elif url.path == "/settings":
+                self._send(settings_page(state, query))
             elif url.path == "/state":
                 self._send(json.dumps(state.snapshot(), ensure_ascii=False), kind="application/json")
             else:
@@ -336,6 +392,22 @@ def make_handler(state):
                     state.saves += 1
                 elif path == "/form":
                     state.forms.append(fields)
+                elif path == "/todo/add" and fields.get("text", "").strip():
+                    state.todos.append({"text": fields["text"].strip(), "done": False})
+                elif path in ("/todo/toggle", "/todo/delete") and fields.get("i", "").isdigit():
+                    i = int(fields["i"])
+                    if 0 <= i < len(state.todos):
+                        if path == "/todo/toggle":
+                            state.todos[i]["done"] = not state.todos[i]["done"]
+                        else:
+                            state.todos.pop(i)
+                elif path == "/settings":
+                    state.settings = {
+                        "email": fields.get("email") == "on",
+                        "sms": fields.get("sms") == "on",
+                        "quiet": fields.get("quiet", state.settings["quiet"]),
+                    }
+                    state.settings_saves += 1
                 elif path == "/cart/add" and fields.get("id", "").isdigit():
                     pid = int(fields["id"])
                     state.cart[pid] = state.cart.get(pid, 0) + 1
@@ -357,6 +429,10 @@ def make_handler(state):
                 self._send(page("报名成功", f"<p>已收到 {html.escape(fields.get('name', ''))} 的报名。</p>"))
             elif path.startswith("/cart"):
                 self._redirect("/cart" if path == "/cart/update" else "/shop?added=1")
+            elif path.startswith("/todo"):
+                self._redirect("/todo")
+            elif path == "/settings":
+                self._send(page("设置已保存", "<p>设置已保存。</p><p><a href='/settings?tab=通知'>返回通知设置</a></p>"))
             else:
                 self._send(page("未找到", "<p>页面不存在。</p>"), 404)
 
