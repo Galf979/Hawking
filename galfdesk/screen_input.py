@@ -959,6 +959,22 @@ def _grid_start(api, lib, win):
     return (node.CurrentName or "").strip()[:12], bool(value.strip())
 
 
+def _column_typed_as_row(values):
+    """Three or more formulas side by side whose row references climb by one each
+    (=B2*C2, =B3*C3, =B4*C4) were meant to go down a column."""
+    if len(values) < 3:
+        return False
+    rows = []
+    for value in values:
+        if not value.startswith("="):
+            return False
+        numbers = {int(n) for n in re.findall(r"(?<![A-Za-z0-9_])\$?[A-Za-z]{1,3}\$?([1-9][0-9]{0,6})(?![0-9(])", value)}
+        if len(numbers) != 1:
+            return False
+        rows.append(numbers.pop())
+    return all(b - a == 1 for a, b in zip(rows, rows[1:], strict=False))
+
+
 def _grid_text(win, text, device, check):
     """Enter a block into a spreadsheet: values typed, Tab between columns, Enter after a row.
 
@@ -973,6 +989,12 @@ def _grid_text(win, text, device, check):
     for value in (v for row in rows for v in row.split("\t")):
         if value[:1] in "=+-@" and _RISKY_FORMULA.search(value):
             raise ValueError("公式含网络、外部链接或 DDE 调用，未写入；只用单元格运算和常用函数。")
+    for row in rows:
+        if _column_typed_as_row(row.split("\t")):
+            raise ValueError(
+                "未写入：这一行里的公式引用的行号逐个加 1（如 =B2*C2、=B3*C3），是要竖着填一列。"
+                "同一列上下相邻的值之间用 \\n，同一行左右相邻的值之间才用 \\t。"
+            )
     for done, row in enumerate(rows):
         # Queued keystrokes may still be committing the previous row; wait for a cell focus.
         # A busy spreadsheet refuses UI Automation for a moment: that is "not yet", not an error.

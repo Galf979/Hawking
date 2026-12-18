@@ -90,7 +90,7 @@ def test_terminal_unknown_and_invalid_tool_data_cannot_set_or_replace_a_goal():
     t = turn()
     for name in ("finish", "ignore", "stop", "answer", "clarify", "unknown"):
         session.update_objective(t, decision(name=name))
-    for args in ({}, {"id": True}, {"id": 3, "other": 4}, {"id": "3"}):
+    for args in ({}, {"id": True}, {"id": 3, "other": 4}, {"id": "三"}):
         session.update_objective(t, decision(arguments=args))
     assert not hasattr(t, "resolved_goal")
     session.update_objective(t, decision())

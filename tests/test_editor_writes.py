@@ -680,3 +680,15 @@ def test_a_single_line_field_is_replaced_unless_told_otherwise():
     assert "mode" not in planner._default_mode(turn, "write_text", {"id": 8, "text": "第二段"})
     assert planner._default_mode(turn, "write_text", {"id": 9, "text": "x", "mode": "insert"})["mode"] == "insert"
     assert "mode" not in planner._default_mode(turn, "write_text", {"text": "=SUM(D2:D11)"})  # a cell
+
+
+@pytest.mark.asyncio
+async def test_a_key_pressed_again_after_other_work_needs_no_declaration(session):
+    turn, response = session
+    _moving_view(turn, "七")
+    turn.elements[4] = {"runtime_id": [42, 4], "role": "button", "name": "加"}
+    response.side_effect = [
+        step("click_control", id=3), step("click_control", id=4), step("click_control", id=3), step("finish", summary="7+7"),
+    ]
+    await planner.Planner("算七加七").continue_task(turn)
+    assert clicks(turn) == 3

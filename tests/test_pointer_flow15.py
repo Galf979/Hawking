@@ -349,3 +349,14 @@ def test_sheet_cells_lists_nonempty_visible_cells_row_by_row():
         accessibility._app_pids = original
     assert sheet["active"] == "A1" and sheet["last_filled_row"] == 11
     assert sheet["rows"] == {"1": {"A": "商品", "B": "单价"}, "2": {"A": "商品1", "B": "12.5"}, "11": {"A": "商品10"}}
+
+
+def test_a_column_of_formulas_typed_across_a_row_is_refused():
+    from galfdesk import screen_input
+
+    assert screen_input._column_typed_as_row("=B2*C2\t=B3*C3\t=B4*C4".split("\t"))
+    assert not screen_input._column_typed_as_row("=B2*C2\t=C2*D2\t=SUM(B2:D2)".split("\t"))
+    assert not screen_input._column_typed_as_row("=SUM(B2:B11)\t=AVERAGE(B2:B11)\t=MAX(B2:B11)".split("\t"))
+    assert not screen_input._column_typed_as_row(["1", "2", "3"])
+    with pytest.raises(ValueError, match="竖着填一列"):
+        screen_input._grid_text({"hwnd": 1}, "=B2*C2\t=B3*C3\t=B4*C4", None, lambda: None)

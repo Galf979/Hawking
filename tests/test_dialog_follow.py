@@ -310,3 +310,23 @@ def test_decision_fields_inside_a_tools_arguments_are_hoisted():
     # a field the tool itself defines stays where it is
     own = {"note": {"properties": {"notes": {}}}}
     assert planner._hoist_again({"name": "note", "arguments": {"notes": "x"}}, own)["arguments"] == {"notes": "x"}
+
+
+def test_a_cut_batch_names_the_steps_that_did_not_run():
+    turn = NS(
+        elements={
+            41: {"role": "listitem", "name": "会议纪要.txt", "runtime_id": [41]},
+            1: {"role": "listitem", "name": "归档", "runtime_id": [1]},
+        },
+        target={"title": "整理测试", "hwnd": 5},
+        snapshot={"active": "整理测试", "page_title": "", "controls": []},
+    )
+    step, queue = planner._split_batch(turn, {"actions": [
+        {"name": "click_control", "arguments": {"id": 41}},
+        {"name": "press", "arguments": {"keys": "ctrl+x"}},
+        {"name": "click_control", "arguments": {"id": 1, "button": "double"}},
+        {"name": "press", "arguments": {"keys": "ctrl+v"}},
+    ]})
+    assert len(queue) == 2  # cut, then the double click; the paste waits for the new view
+    last, dropped = turn._dropped_steps
+    assert last == "双击“归档”" and dropped == ["按 ctrl+v"]

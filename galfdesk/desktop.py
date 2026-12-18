@@ -203,6 +203,11 @@ def parse(call, schema=SPEC):
             continue
         if rule["type"] == NUM:
             upper = 3000 if call.name == "wait_for" and k == "timeout_ms" else 1000
+            # Replies often quote numbers ("id": "40") or send 40.0: the same integer.
+            if isinstance(v, str) and re.fullmatch(r"-?\d{1,7}", v.strip()):
+                v = args[k] = int(v.strip())
+            elif type(v) is float and v.is_integer():
+                v = args[k] = int(v)
             if type(v) is not int or not -10 <= v <= upper:
                 raise ValueError("整数参数越界")
             if k == "steps" and not 1 <= abs(v) <= 10:

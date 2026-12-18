@@ -414,6 +414,7 @@ def _split_batch(turn, cmd):
         )
         for a in steps
     ]
+    whole = list(planned)
     for i, step in enumerate(planned):
         node = step["arguments"].get("id")
         node = turn.elements.get(node) if type(node) is int else None
@@ -425,6 +426,10 @@ def _split_batch(turn, cmd):
         if _final_step(step) and i < len(planned) - 1:
             planned = planned[: i + 1]
             break
+    if len(planned) < len(whole):
+        # The model must know the rest did not run: a batch "cut, open folder, paste" stopped
+        # at the double click and the model, believing it pasted, went back to look.
+        turn._dropped_steps = (_step_text(turn, planned[-1]), [_step_text(turn, s) for s in whole[len(planned):]])
     page = _page(turn)
     queue = []
     for step in planned[1:]:
@@ -436,6 +441,19 @@ def _split_batch(turn, cmd):
             break  # an id without a stable identity cannot be rebound later
         queue.append({"cmd": step, "identity": identity, "page": page})
     return planned[0], queue
+
+
+def _step_text(turn, step):
+    args = step.get("arguments") or {}
+    name = step.get("name")
+    if name in ("press", "key_sequence"):
+        return f"按 {args.get('keys')}"
+    if name == "write_text":
+        return f"输入“{str(args.get('text', ''))[:12]}”"
+    node = turn.elements.get(args.get("id")) if type(args.get("id")) is int else None
+    what = str((node or {}).get("name") or args.get("id") or "")[:16]
+    verb = {"double": "双击", "right": "右键点"}.get(args.get("button"), "点")
+    return f"{verb}“{what}”" if name == "click_control" else name
 
 
 def _queued(turn, queue):
@@ -617,12 +635,26 @@ def _click_target(turn, name, args):
 _TOGGLE = re.compile(r"展开|收起|折叠|播放|暂停|开关|勾选|全选|显示|隐藏|静音|\b(?:expand|collapse|play|pause|toggle|mute|show|hide)\b", re.I)
 
 
-def _repeatable(turn, name, args, before, again=False):
+# Actions that change something; reads, observations and window switches are not.
+_ACTING = frozenset(
+    ("click_control", "click_point", "write_text", "press", "key_sequence", "pointer_gesture", "scroll", "drag", "clipboard")
+)
+
+
+def _actions_since(turn, mark):
+    """Successful acting steps dispatched after the step recorded at trail index `mark`."""
+    if mark is None:
+        return 0
+    return sum(1 for n, ok in list(getattr(turn, "trail", []))[mark + 1 :] if ok and n in _ACTING)
+
+
+def _repeatable(turn, name, args, before, again=False, since=0):
     """May the same operation run again in this turn?
 
     Switching back to another window is always safe. A plain control or key may repeat only
-    when the model declares it (`again`) and the UI has visibly moved on since the last one:
-    calculator keys, next-page arrows, quantity steppers. Selecting a list or tree item that
+    when the UI has visibly moved on since the last one and either the model declares it
+    (`again`) or other acting steps came in between: calculator keys, next-page arrows,
+    quantity steppers, an Up button after working inside a folder. Selecting a list or tree item that
     is not selected now, and copy/cut of the current selection, need no declaration: they
     restore a state and never double an effect. A repeat while the view is unchanged (effect
     unknown), a toggle (a second press undoes the first), a submit/send/delete/pay/confirm
@@ -644,7 +676,9 @@ def _repeatable(turn, name, args, before, again=False):
         # effect. A ctrl+click on a selected item would unselect it and still needs `again`.
         if node.get("role") in ("listitem", "treeitem") and not node.get("selected"):
             return True
-        return again and not _TOGGLE.search(label)
+        # Pressed again after other work (Up after pasting inside a folder, 7 after "+") is a
+        # new intention; pressed again right away it may be a blind re-send and needs `again`.
+        return not _TOGGLE.search(label) and (again or since >= 1)
     if name in ("press", "key_sequence"):
         from .keyboard_events import normalize_chord
 
@@ -654,7 +688,7 @@ def _repeatable(turn, name, args, before, again=False):
             return False
         if chords and set(chords) <= {"ctrl+c", "ctrl+x"}:
             return True  # copying or cutting the current selection again never doubles anything
-        return again and bool(chords) and not _ONE_SHOT_KEYS.intersection(chords)
+        return bool(chords) and not _ONE_SHOT_KEYS.intersection(chords) and (again or since >= 1)
     return False
 
 
@@ -883,6 +917,7 @@ class Planner:
         after = time.perf_counter() if turn.trail else 0
         written = set()
         pressed = {}  # click signature -> view when it was dispatched
+        pressed_at = {}  # click signature -> trail index of that dispatch
         plan_queue = []  # steps the model already planned (actions batch)
         # Text already sent to each document editor. A document may take several
         # different writes (append lines, rewrite a line); an identical write may not.
@@ -1126,6 +1161,9 @@ class Planner:
                     pass
             turn.check()
             feedback = list(dict.fromkeys(records[-3:]))
+            if note := getattr(turn, "_batch_note", None):
+                turn._batch_note = None
+                feedback.append(note)
             if (turn.snapshot or {}).get("new_foreground_window"):
                 feedback.append(
                     "同一应用新出现一个前台窗口。原点击不能重发；按窗口编号先绑定并核对新内容。"
@@ -1415,6 +1453,13 @@ class Planner:
             if not cmd.get("queued"):
                 cmd, steps = _split_batch(turn, cmd)
                 plan_queue[:] = steps
+                if dropped := getattr(turn, "_dropped_steps", None):
+                    # Shown with the next model call, after the batch's own receipts.
+                    turn._dropped_steps = None
+                    turn._batch_note = (
+                        f"这批动作只执行到{dropped[0]}为止：打开、提交、换页或确认之后要先看新画面。"
+                        f"之后的 {'、'.join(dropped[1])} 没有执行，需要的话按新画面重新发出。"
+                    )
             cmd = _hoist_arguments(cmd, turn.schema)
             cmd = _hoist_again(cmd, turn.schema)
             cmd = _alias_arguments(cmd, turn.schema)
@@ -1605,7 +1650,14 @@ class Planner:
                 and (signature in used or effect in turn._plan_effects)
                 and not (restricted or getattr(turn, "pending_change", None))
                 and not getattr(turn, "uncertain", None)
-                and _repeatable(turn, name, args, pressed.get(signature), cmd.get("again") is True)
+                and _repeatable(
+                    turn,
+                    name,
+                    args,
+                    pressed.get(signature),
+                    cmd.get("again") is True,
+                    _actions_since(turn, pressed_at.get(signature)),
+                )
             ):
                 used.discard(signature)
                 turn._plan_effects.discard(effect)
@@ -1681,6 +1733,7 @@ class Planner:
             last_read = None
             if name in REPEATABLE:
                 pressed[signature] = _view_key(turn)
+                pressed_at[signature] = len(getattr(turn, "trail", []))
             prior_view = (
                 _view_key(turn) if controller and name in ("observe", *perception.NAMES) else None
             )

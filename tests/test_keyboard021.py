@@ -448,3 +448,15 @@ def test_a_copy_that_changed_nothing_is_not_retried(turn, monkeypatch):
     with pytest.raises(ValueError):
         run()
     assert sent == ["ctrl+c"]
+
+
+def test_quoted_and_float_integers_are_the_same_integer():
+    import json as _json
+
+    from galfdesk.desktop import parse
+    from galfdesk.runtime import Call
+    from galfdesk.virtual import SYSTEM_SCHEMA
+
+    args = parse(Call("t", "click_control", _json.dumps({"id": "40", "modifiers": "ctrl"})), SYSTEM_SCHEMA)
+    assert args["id"] == 40
+    assert parse(Call("t", "click_control", _json.dumps({"id": 41.0})), SYSTEM_SCHEMA)["id"] == 41

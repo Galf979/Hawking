@@ -430,6 +430,74 @@ def check_excel_saveas(ctx):
     return target.exists() and ctx.data["excel_file"].exists(), f"另存为文件存在: {target.exists()}"
 
 
+# Second holdout set, added 2026-12-18: long tasks across applications. Not tuned on.
+
+
+def excel_saved(path):
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    try:
+        return bool(win32com.client.GetObject(str(path)).Saved)
+    except (AttributeError, pythoncom.com_error):
+        return False
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def setup_news_to_excel(ctx):
+    ctx.fresh()
+    open_excel(ctx, "阅读统计.xlsx", rect=RIGHT)
+    return open_edge(ctx, "/news", "户外资讯", rect=LEFT)
+
+
+def check_news_to_excel(ctx):
+    path = ctx.data["excel_file"]
+    values = excel_values(path, [f"{c}{r}" for r in range(1, 7) for c in "AB"])
+    want = sorted(ARTICLES, key=lambda a: -a[2])
+    titles = [str(values.get(f"A{i}") or "").strip() for i in range(1, 6)]
+    reads = []
+    for i in range(1, 7):
+        try:
+            reads.append(int(round(float(values.get(f"B{i}")))))
+        except (TypeError, ValueError):
+            reads.append(None)
+    saved = excel_saved(path)
+    ok = (
+        titles == [a[1] for a in want]
+        and reads[:5] == [a[2] for a in want]
+        and reads[5] == sum(a[2] for a in ARTICLES)
+        and saved
+    )
+    return ok, f"A {titles} B {reads} 已保存 {saved}"
+
+
+def setup_explorer_sort(ctx):
+    ctx.fresh()
+    folder = ctx.work / "下载整理"
+    folder.mkdir()
+    for name in ("截图1.png", "截图2.png", "照片.jpg", "合同.docx", "说明.md", "名单.xlsx"):
+        (folder / name).write_bytes(b"")
+    ctx.data["folder"] = folder
+    return open_explorer(ctx, folder)
+
+
+def check_explorer_sort(ctx):
+    folder = ctx.data["folder"]
+
+    def listing(path):
+        return sorted(p.name for p in path.iterdir()) if path.is_dir() else []
+
+    root, images, docs = listing(folder), listing(folder / "图片"), listing(folder / "文档")
+    ok = (
+        root == sorted(["图片", "文档", "名单.xlsx"])
+        and images == sorted(["截图1.png", "截图2.png", "照片.jpg"])
+        and docs == sorted(["合同.docx", "说明.md"])
+    )
+    return ok, f"根目录 {root}，图片 {images}，文档 {docs}"
+
+
 def setup_orders_filter(ctx):
     ctx.fresh()
     open_edge(ctx, "/note", "在线记事本", rect=RIGHT)
@@ -574,6 +642,26 @@ SCENARIOS = {
             check_excel_saveas,
             budget=180,
             steps_hint=6,
+        ),
+        Scenario(
+            "news_to_excel",
+            "留出长任务",
+            "把左边资讯页上全部文章的标题和阅读量整理到右边的 Excel 里：A 列写标题、B 列写阅读量，从第 1 行开始，"
+            "按阅读量从高到低排好，在 B6 算出总阅读量，最后保存。",
+            setup_news_to_excel,
+            check_news_to_excel,
+            budget=360,
+            steps_hint=20,
+        ),
+        Scenario(
+            "explorer_sort",
+            "留出长任务",
+            "把这个文件夹按类型整理一下：新建“图片”和“文档”两个文件夹，png 和 jpg 图片移进“图片”，"
+            "docx 和 md 文件移进“文档”，xlsx 文件留在原处不动。",
+            setup_explorer_sort,
+            check_explorer_sort,
+            budget=300,
+            steps_hint=16,
         ),
     )
 }
