@@ -671,6 +671,11 @@ class Controller:
             return self._reject("当前对象的同一候选动作已被否定，请依据最新状态换一种方案。")
         if signature in self.sent and name not in CREATE and self._may_repeat(name, args, signature):
             self.sent.discard(signature)
+        if signature in self.sent and name == "write_text":
+            from .planner import navigation_field
+
+            if navigation_field(t, args):
+                self.sent.discard(signature)  # going to the same cell or address again
         if signature in self.sent or (name in CREATE and any(item[0] == name for item in self.sent)):
             return self._reject("同一动作已派发，不可重复。请观察结果或选择不同的操作。")
         if self.decision is None and not self.qwen_only and name != "write_row":

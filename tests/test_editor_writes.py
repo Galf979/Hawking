@@ -640,11 +640,11 @@ async def test_a_name_box_takes_a_new_address_each_time(session):
     response.side_effect = [
         step("write_text", id=6, text="A2", submit="enter"),
         step("write_text", id=6, text="D1", submit="enter"),
-        step("write_text", id=6, text="D1", submit="enter"),  # an exact repeat
+        step("write_text", id=6, text="D1", submit="enter"),  # going to D1 again is harmless
         step("finish", summary="已定位"),
     ]
     await planner.Planner("在 D1 写表头").continue_task(turn)
-    assert texts(turn) == ["A2", "D1"]
+    assert texts(turn) == ["A2", "D1", "D1"]
 
 
 @pytest.mark.asyncio
@@ -728,3 +728,16 @@ def test_repeat_after_other_work_even_when_the_view_came_back_the_same():
     assert planner._repeatable(turn, "click_control", {"id": 1}, same, False, since=2)
     assert not planner._repeatable(turn, "click_control", {"id": 1}, same, True, since=0)  # blind re-send
     assert planner._repeatable(turn, "press", {"keys": "ctrl+v"}, same, False, since=0)  # stamp-guarded
+
+
+@pytest.mark.asyncio
+async def test_the_same_cell_name_may_be_typed_into_the_name_box_again(session):
+    turn, response = session
+    turn.elements[5] = {"runtime_id": [42, 5], "role": "combobox", "name": "组合框", "label": "名称框"}
+    response.side_effect = [
+        step("write_text", id=5, text="A1", mode="replace", submit="enter"),
+        step("write_text", id=5, text="A1", mode="replace", submit="enter"),
+        step("finish", summary="ok"),
+    ]
+    await planner.Planner("回到 A1").continue_task(turn)
+    assert [n for n, _ in turn.sent].count("write_text") == 2

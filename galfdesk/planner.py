@@ -1775,7 +1775,9 @@ class Planner:
                     and cmd.get("completion") == "repair"
                 )
                 and not (_editor(turn, args) and target in edits and edit not in edits[target])
-                and not (navigation_field(turn, args) and edit not in edits.get(target, ()))
+                # An address, a search or a cell name typed again only goes to the same place
+                # again (back to A1 after writing elsewhere): never a duplicate write.
+                and not navigation_field(turn, args)
                 # A whole-value replace with new text corrects the field (the controller allows
                 # it once, with the user's own words); an exact repeat stays refused.
                 and not (
@@ -1789,6 +1791,10 @@ class Planner:
             ):
                 records.append("此输入框已写入或无法区分。不要重复填写，请核对其他明确指定的目标。")
                 continue
+            if name == "write_text" and navigation_field(turn, args):
+                # Going to the same cell, address or query again is not a repeated effect.
+                used.discard(signature)
+                turn._plan_effects.discard(effect)
             if (
                 name in REPEATABLE
                 and (signature in used or effect in turn._plan_effects)
