@@ -116,6 +116,8 @@ def install_script(path):
                 controls = view.get("controls") or []
                 if ref == "@focused":
                     found = [c.get("id") for c in controls if c.get("focused")]
+                elif ref == "@multiline":
+                    found = [c.get("id") for c in controls if c.get("multiline")]
                 else:  # "@role:name" picks the first control of that role with exactly that name
                     role, _, label = ref[1:].partition(":")
                     found = [
@@ -301,6 +303,7 @@ async def run_one(scenario, args):
             except Exception:
                 pass
         await asyncio.to_thread(ctx.teardown)
+        await asyncio.to_thread(desktop.forget_quick_access, RESULTS / "work")
     return record
 
 

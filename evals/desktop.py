@@ -185,3 +185,41 @@ def uia_name(hwnd, automation_id):
     cond = auto.CreatePropertyCondition(lib.UIA_AutomationIdPropertyId, automation_id)
     found = root.FindFirst(lib.TreeScope_Descendants, cond)
     return found.CurrentName if found else None
+
+
+_QUICK_ACCESS = "shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"
+_REMOVE_VERBS = ("从列表中删除", "从“快速访问”中删除", "Remove from Quick access", "Remove from list")
+
+
+def forget_quick_access(root):
+    """Drop the Quick Access entries (recent files, frequent folders) that point into `root`.
+
+    Test runs open files and folders there; Explorer then lists them in the user's Quick
+    Access, and the model once double-clicked a stale "归档" shortcut there. Only entries
+    under `root` are touched. Explorer refills the list, so it runs a few rounds.
+    """
+    import pythoncom
+    import win32com.client
+
+    prefix = str(root).rstrip("\\").casefold()
+    pythoncom.CoInitialize()
+    try:
+        shell = win32com.client.Dispatch("Shell.Application")
+        for _ in range(12):
+            mine = [
+                item
+                for item in shell.Namespace(_QUICK_ACCESS).Items()
+                if str(item.Path).casefold().startswith(prefix)
+            ]
+            if not mine:
+                return
+            for item in mine:
+                for verb in item.Verbs():
+                    if any(str(verb.Name).startswith(name) for name in _REMOVE_VERBS):
+                        verb.DoIt()
+                        break
+            time.sleep(0.5)
+    except Exception:  # noqa: BLE001 - housekeeping must never fail a run
+        pass
+    finally:
+        pythoncom.CoUninitialize()
