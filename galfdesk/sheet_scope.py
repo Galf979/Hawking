@@ -133,6 +133,10 @@ def _context(turn):
 
 
 def _entry(turn, words):
+    # "写到 E 列，从 E1 开始" fills a column from data on the sheet: a general edit, not one
+    # row recorded from the user's own words, so it must not lock the tools to write_row.
+    if _COLUMN.search(words) and not _ROW.search(words):
+        return False
     return bool(
         _RECORD.search(words)
         and not _BEYOND_ENTRY.search(words)

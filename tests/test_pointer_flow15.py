@@ -377,3 +377,12 @@ def test_a_dpi_stretched_window_frame_is_enlarged_to_the_screen_size(monkeypatch
     full = np.full((826, 1262, 3), 90, np.uint8)
     monkeypatch.setattr(desktop_screen, "_dpi_stretch", lambda hwnd: 1.25)
     assert desktop_screen._unstretch(1, full) is full  # margins not empty: not virtualized
+
+
+def test_a_column_fill_is_not_a_row_record():
+    from types import SimpleNamespace as NS
+
+    from galfdesk import sheet_scope
+
+    words = sheet_scope._outside("把这张成绩表里 90 分及以上的学生姓名，按表里的顺序写到 E 列，从 E1 开始，然后保存。")
+    assert not sheet_scope._entry(NS(row_locked=True), words)
