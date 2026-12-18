@@ -688,9 +688,11 @@ class DesktopRuntime(Runtime):
         idle = getattr(self, "input_idle", None)
         if idle is not None and not idle.is_set():
             # Never read an application's tree while our own keystrokes are landing in it:
-            # Excel stopped answering for minutes when prefetches ran during cell entry.
+            # Excel stopped answering for minutes when prefetches ran during cell entry. A
+            # block of rows takes longer than the old 3 s bound, after which reads ran alongside
+            # the typing again; the gate is always reopened when the keys finish or fail.
             try:
-                await asyncio.wait_for(idle.wait(), 3.0)
+                await asyncio.wait_for(idle.wait(), 45.0)
             except TimeoutError:
                 pass
         return await asyncio.get_running_loop().run_in_executor(self.inspector, fn, *args)
