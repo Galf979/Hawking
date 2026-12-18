@@ -1035,6 +1035,7 @@ class Planner:
         ):
             turn.snapshot = await turn.observe()
         views = {_view_key(turn)}
+        seen_windows = {_window(turn)}
         receipts = set()
         stalls = 0
         redirected = False
@@ -1053,6 +1054,12 @@ class Planner:
             revision = getattr(turn, "speech_revision", 0)
             if turn.result:
                 return
+            if (window_now := _window(turn)) not in seen_windows:
+                # A window or dialog this task has not seen yet opened (a slow Save As): that
+                # is progress, even if the steps that waited for it looked idle. Returning to
+                # a window seen before does not reset, so toggling loops still stall out.
+                seen_windows.add(window_now)
+                stalls = 0
             if stalls >= _STALL:
                 if controller:
                     controller.note("no_progress")

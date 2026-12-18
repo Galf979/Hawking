@@ -285,7 +285,9 @@ async def run_one(scenario, args):
         if record.get("yielded") and not ok:
             record["ok"] = None  # the user took over; inconclusive, rerun later
     except Exception as exc:
-        record["ok"] = False
+        # After the user took over, a check that cannot read the app (Excel left editing)
+        # is as inconclusive as a failed one: rerun later.
+        record["ok"] = None if record.get("yielded") else False
         record["harness_error"] = f"{type(exc).__name__}: {_short(str(exc), 200)}"
         record["traceback"] = traceback.format_exc(limit=4)[-800:]
     finally:
