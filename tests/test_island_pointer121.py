@@ -147,3 +147,10 @@ def test_the_pointer_choice_is_remembered_across_launches():
     assert island._load_pref("system_pointer", True) is False
     island._PREFS.write_text('{"system_pointer": "no"}', encoding="utf-8")
     assert island._load_pref("system_pointer", True) is True  # a wrong type falls back
+
+
+def test_a_silent_microphone_is_named_in_the_island(bar):
+    bar.on_notice("mic_silent", "麦克风阵列 (UU远程虚拟音频设备)\x07")
+    tip = bar.voice_feedback.text()
+    assert "麦克风阵列 (UU远程虚拟音频设备)" in tip and "\x07" not in tip
+    assert "重启 Galf Desk" in tip

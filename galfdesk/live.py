@@ -145,6 +145,21 @@ async def microphone(meter, notify):
         yield packet
 
 
+# A real microphone hears its own noise floor even in a silent room. Exact digital silence
+# for this long means the input is a virtual or muted device: a remote-desktop tool's
+# virtual microphone had become Windows' default input and every word went unheard.
+_SILENT_SECONDS = 4.0
+
+
+def _input_name():
+    """The name of the input device the stream opened (Windows' default)."""
+    try:
+        name = str(sd.query_devices(kind="input")["name"])
+    except Exception:  # noqa: BLE001 - the name only decorates a hint
+        return ""
+    return "".join(ch for ch in name if ch.isprintable())[:40]
+
+
 async def _raw_microphone(meter, notify, *, owner_only=False):
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue(maxsize=32)
@@ -168,12 +183,20 @@ async def _raw_microphone(meter, notify, *, owner_only=False):
     with sd.RawInputStream(
         samplerate=RATE, channels=1, dtype="int16", blocksize=BLOCK, latency="low", callback=callback
     ):
+        silent_since = time.perf_counter()
+        warned = False
         while True:
             try:
                 async with asyncio.timeout(3):
                     data, bad = await queue.get()
             except TimeoutError:
                 raise ProtocolFailure("麦克风没有音频输入，请检查远程麦克风重定向。") from None
+            if not warned:
+                if data and int(np.abs(np.frombuffer(data, dtype="<i2")).max()) > 1:
+                    silent_since = time.perf_counter()
+                elif time.perf_counter() - silent_since >= _SILENT_SECONDS:
+                    warned = True
+                    notify("mic_silent", _input_name())
             if owner_only:
                 if bad:
                     # Discontinuous PCM must not join unrelated speaker windows.

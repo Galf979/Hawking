@@ -1553,6 +1553,15 @@ class Island(QWidget):
             or (revision is not None and getattr(turn, "speech_revision", None) != revision)
         ):
             return
+        if kind == "mic_silent":
+            # The device name comes from the local sound system, never from a model.
+            device = "".join(ch for ch in str(text or "") if ch.isprintable())[:40]
+            self._show_voice_tip(
+                (f"麦克风“{device}”没有声音" if device else "麦克风没有声音")
+                + "：在系统声音设置里把输入换成正在用的麦克风，再重启 Galf Desk",
+                duration=15000,
+            )
+            return
         if kind in ("voice_status", "notice"):
             if isinstance(text, str):
                 value = text.rstrip("。")
