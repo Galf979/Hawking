@@ -431,34 +431,60 @@ REPEATABLE = frozenset(("click_control", "press", "key_sequence", "focus_window"
 _DIALOG_ANSWER = re.compile(r"^(?:是|否|全是|全否|yes|no|yes to all|no to all)\s*(?:\([A-Za-z]\)|（[A-Za-z]）)?$", re.I)
 
 
-def _submit_review(turn, name, args, cmd):
+def turn_goal(turn):
+    return " ".join(
+        str(getattr(turn, k, "") or "") for k in ("original_request", "text", "transcript", "user_request")
+    )
+
+
+def _submit_review(turn, name, args, cmd, goal=""):
     """A pause before submitting a web form, like a review before sending: name the boxes
     still unticked on the page. Ticking what the task asked for, or confirming with
     again=true, lets the submit through."""
     if name not in ("click_control", "click_point") or cmd.get("again") is True:
         return None
-    unticked = unticked_boxes(turn, name, args)
+    unticked = unticked_boxes(turn, name, args, f"{goal} {turn_goal(turn)}")
     if not unticked:
         return None
-    # Every submit while boxes stay unticked needs an explicit confirmation: the model once
+    # Every submit while a box the user named stays unticked needs a decision: the model once
     # answered the pause with an unrelated edit and then submitted, claiming the box ticked.
     return (
-        "未提交。页面上还有未勾选的复选框：" + "、".join(unticked[:6]) + "。"
-        "任务要求勾选的，先用 click_control 勾选它们，再提交；确认都不需要勾选时，提交决策里加 again=true。"
+        "未提交。任务里提到、但页面上还没勾选：" + "、".join(unticked[:6]) + "。"
+        "先用 click_control 勾选它们再提交；确属误判、确实不该勾选时，提交决策里加 again=true。"
     )
 
 
-def unticked_boxes(turn, name, args):
-    """Labels of a web page's unticked checkboxes, when this step submits or sends."""
+def mentioned(label, request):
+    """The user's request names this box: its label, or three characters of it in a row
+    ("勾选同意活动须知" names "我已阅读并同意活动须知")."""
+    label, request = str(label or ""), str(request or "")
+    if not label or not request:
+        return False
+    if label in request:
+        return True
+    return any(label[i : i + 3] in request for i in range(len(label) - 2)) if len(label) >= 4 else False
+
+
+def unticked_boxes(turn, name, args, request=None):
+    """Labels of a web page's unticked checkboxes that the user's request names, when this step
+    submits or sends. Boxes the request never mentions are left alone (no pause, no nudge to
+    tick an optional subscription)."""
     if name not in ("click_control", "click_point") or not _one_shot_step(turn, name, args):
         return []
     target = _click_target(turn, name, args) or {}
     if target.get("role") in ("checkbox", "radiobutton", "edit", "combobox", "document"):
         return []  # ticking "我已阅读并同意…" is how the pause gets answered, not a submit
+    if request is None:
+        request = " ".join(
+            str(getattr(turn, k, "") or "") for k in ("original_request", "text", "transcript", "user_request")
+        )
     return [
         str(e.get("label") or e.get("name") or "")[:24]
         for e in turn.elements.values()
-        if e.get("role") == "checkbox" and e.get("checked") is False and e.get("in_document")
+        if e.get("role") == "checkbox"
+        and e.get("checked") is False
+        and e.get("in_document")
+        and mentioned(e.get("label") or e.get("name"), request)
     ]
 
 
@@ -1537,7 +1563,7 @@ class Planner:
                         "目标尚未完成。请选用不同的可见控件或应用专用工具，无法安全继续时说明具体原因。"
                     )
                     continue
-            if model_led and (review := _submit_review(turn, name, args, cmd)):
+            if model_led and (review := _submit_review(turn, name, args, cmd, self.goal)):
                 records.append(review)
                 continue
             started = time.perf_counter()

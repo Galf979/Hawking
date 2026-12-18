@@ -158,6 +158,7 @@ async def test_the_realtime_path_pauses_once_before_submitting_with_unticked_box
     r.armed = True
     t = virtual.VirtualTurn(r, r.generation)
     t.target = {"hwnd": 5, "pid": 6, "title": "报名"}
+    t.text = "帮我报名，勾选同意活动须知，然后提交"
     t.elements = {
         1: {"role": "button", "name": "提交报名", "runtime_id": [1], "x": 10, "y": 10, "in_document": True},
         2: {"role": "checkbox", "name": "我已阅读并同意活动须知", "checked": False, "in_document": True},
@@ -165,7 +166,7 @@ async def test_the_realtime_path_pauses_once_before_submitting_with_unticked_box
     t.operate = AsyncMock(return_value="已点击")
     r.before_action = AsyncMock()
     try:
-        with pytest.raises(ValueError, match="未勾选"):
+        with pytest.raises(ValueError, match="还没勾选"):
             await t.run_action("click_control", {"id": 1})
         assert await t.run_action("click_control", {"id": 1}) == "已点击"  # insisted: once per view
         assert t.operate.await_count == 1
@@ -175,6 +176,7 @@ async def test_the_realtime_path_pauses_once_before_submitting_with_unticked_box
 
 def test_ticking_the_consent_box_is_not_held_by_the_submit_review():
     turn = NS(
+        text="勾选同意活动须知，然后提交",
         target={"title": "报名"},
         elements={
             5: {"role": "button", "name": "提交报名", "in_document": True},
@@ -243,3 +245,15 @@ def test_saving_again_after_more_edits_is_not_a_repeat_commit():
     turn = NS(target={"title": "记事本"}, elements={5: {"role": "button", "name": "保存", "runtime_id": [5]}},
               runtime=NS(screen=NS(rect=None)))
     assert planner.commit_key(turn, "click_control", {"id": 5}) is None
+
+
+
+def test_only_boxes_the_user_named_hold_a_submit():
+    assert planner.mentioned("订阅会员通讯", "勾选订阅会员通讯然后提交")
+    assert planner.mentioned("我已阅读并同意活动须知", "勾选同意活动须知，然后提交")
+    assert not planner.mentioned("订阅营销短信", "姓名填李华，然后提交")
+    turn = NS(text="姓名填李华，然后提交", target={"title": "注册"}, runtime=NS(screen=NS(rect=None)), elements={
+        5: {"role": "button", "name": "提交", "in_document": True},
+        9: {"role": "checkbox", "name": "订阅营销短信", "checked": False, "in_document": True},
+    })
+    assert planner.unticked_boxes(turn, "click_control", {"id": 5}) == []  # never nudged to tick it

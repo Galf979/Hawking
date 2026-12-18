@@ -1539,8 +1539,8 @@ class VirtualTurn(DesktopTurn):
                 # The realtime model has no again flag: pause once per view, as before sending.
                 self._submit_paused = view
                 raise ValueError(
-                    "未提交。页面上还有未勾选的复选框：" + "、".join(unticked[:6])
-                    + "。任务要求勾选的先勾选再提交；确认都不需要勾选时，再提交一次。"
+                    "未提交。任务里提到、但页面上还没勾选：" + "、".join(unticked[:6])
+                    + "。先勾选它们再提交；确属误判时，再提交一次。"
                 )
             commit = commit_key(self, name, a)
             if commit and commit in self.commits:
