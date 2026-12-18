@@ -387,7 +387,7 @@ def main():
     parser.add_argument("--trace", action="store_true", help="记录每次规划决策的反馈与模型回答")
     parser.add_argument("--pointer", default="system", choices=("system", "background"))
     parser.add_argument("--script", help="用 JSON 文件里的固定决策代替模型（调试输入层）")
-    parser.add_argument("--idle", type=float, default=15.0, help="系统鼠标模式下，开始前需要的用户空闲秒数")
+    parser.add_argument("--idle", type=float, default=90.0, help="系统鼠标模式下，开始前需要的用户空闲秒数（你在用电脑时不打扰你）")
     args = parser.parse_args()
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
