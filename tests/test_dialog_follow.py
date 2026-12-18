@@ -257,3 +257,22 @@ def test_only_boxes_the_user_named_hold_a_submit():
         9: {"role": "checkbox", "name": "订阅营销短信", "checked": False, "in_document": True},
     })
     assert planner.unticked_boxes(turn, "click_control", {"id": 5}) == []  # never nudged to tick it
+
+
+def test_an_applications_modal_dialog_is_an_operable_window(monkeypatch):
+    from galfdesk import window_ops
+
+    wins = {
+        10: dict(owner=0, enabled=False, popup=20, cls="XLMAIN", title="季度汇总.xlsx - Excel"),
+        20: dict(owner=10, enabled=True, popup=0, cls="#32770", title="另存为"),
+        30: dict(owner=10, enabled=True, popup=0, cls="#32770", title="别的弹窗"),  # not the enabled popup
+    }
+    monkeypatch.setattr(window_ops.gui, "GetWindow", lambda h, kind: wins[h]["owner"] if kind == 4 else wins[h]["popup"])
+    monkeypatch.setattr(window_ops.gui, "IsWindowEnabled", lambda h: wins[h]["enabled"])
+    monkeypatch.setattr(window_ops.gui, "GetWindowText", lambda h: wins[h]["title"])
+    monkeypatch.setattr(window_ops.win32process, "GetWindowThreadProcessId", lambda h: (1, 7))
+    monkeypatch.setattr(window_ops, "_identify", lambda win, modal_owner=False: win["hwnd"] == 10 and modal_owner)
+    assert window_ops._modal_dialog(20, 7, "excel.exe")
+    assert not window_ops._modal_dialog(30, 7, "excel.exe")
+    wins[10]["enabled"] = True  # a non-modal owned window
+    assert not window_ops._modal_dialog(20, 7, "excel.exe")

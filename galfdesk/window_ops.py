@@ -124,7 +124,28 @@ class _Identity:
     exe: str
 
 
-def _identify(win):
+def _modal_dialog(h, pid, exe):
+    """`h` is the modal dialog an application window opened (Save As, a confirmation): its
+    owner is disabled, names `h` as its enabled popup, belongs to the same process and is
+    itself an acceptable application window."""
+    try:
+        owner = gui.GetWindow(h, C.GW_OWNER)
+        if (
+            not owner
+            or gui.IsWindowEnabled(owner)
+            or gui.GetWindow(owner, 6) != h  # GW_ENABLEDPOPUP
+            or win32process.GetWindowThreadProcessId(owner)[1] != pid
+            or gui.GetWindow(owner, C.GW_OWNER)
+        ):
+            return False
+        # The owner must pass the same checks a target does, apart from being disabled now.
+        info = {"hwnd": owner, "pid": pid, "exe": exe, "title": gui.GetWindowText(owner)}
+        return bool(_identify(info, modal_owner=True))
+    except (ValueError, pywintypes.error):
+        return False
+
+
+def _identify(win, *, modal_owner=False):
     if not isinstance(win, dict):
         raise ValueError(_BAD)
     h, pid = win.get("hwnd"), win.get("pid")
@@ -142,9 +163,9 @@ def _identify(win):
         or contains_key(title)
         or launcher._PRIVATE.search(title)
         or not gui.IsWindowVisible(h)
-        or not gui.IsWindowEnabled(h)
+        or (not gui.IsWindowEnabled(h) and not modal_owner)
         or gui.GetAncestor(h, C.GA_ROOT) != h
-        or gui.GetWindow(h, C.GW_OWNER)
+        or (gui.GetWindow(h, C.GW_OWNER) and not _modal_dialog(h, pid, exe))
         or gui.GetWindowLong(h, C.GWL_EXSTYLE) & (C.WS_EX_TOOLWINDOW | C.WS_EX_NOACTIVATE)
     ):
         raise ValueError(_BAD)
@@ -155,7 +176,9 @@ def _identify(win):
     if actual != pid:
         raise ValueError(_BAD)
     cls = gui.GetClassName(h)
-    if cls in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "#32770", "#32768"}:
+    if cls in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "#32768"} or (
+        cls == "#32770" and not _modal_dialog(h, pid, exe)
+    ):
         raise ValueError(_BAD)
     return _Identity(h, pid, tid, _birth(pid), cls, exe)
 
