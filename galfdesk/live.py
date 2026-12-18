@@ -418,10 +418,16 @@ class SpokenPlan:
             timing["handoff_reason"] = reason
         self.live.note("planner_handoff")
         turn.event("progress", f"交给规划模型继续（{reason}）")
-        if batch:
-            await self.handoff(turn, batch, result)
-        else:
-            await self.recover(turn)
+        # The planner takes its own frames. Streaming video to the realtime model meanwhile
+        # only competes with the planner's requests (they timed out over voice, not keyboard).
+        self.live.planner_active = True
+        try:
+            if batch:
+                await self.handoff(turn, batch, result)
+            else:
+                await self.recover(turn)
+        finally:
+            self.live.planner_active = False
 
     async def _realtime(self, turn):
         """Answer each native request on its own wire until completion or real obstruction."""
@@ -1676,6 +1682,9 @@ class Duplex:
         last = -1
         misses = 0
         while self.running and self.r.armed:
+            if getattr(self, "planner_active", False):
+                await asyncio.sleep(0.2)  # listening only while the planner works
+                continue
             try:
                 started = time.perf_counter()
                 frame = await self.r.screen.get(0) if self._want_frame else await self.r.screen.get()
