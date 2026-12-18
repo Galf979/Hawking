@@ -901,6 +901,45 @@ async def _current_decision(turn, revision, prompt, payload, image, **options):
         await asyncio.sleep(0)
 
 
+# Requests whose answer is a judgment over data: compare, filter, rank, aggregate, all of.
+_REASONING = re.compile(
+    r"最(?:便宜|贵|高|低|大(?!化)|小(?!化)|多|少|新|早|晚|快|慢)|大于|小于|超过|高于|低于|不足|以上|以下|至少|至多|不超过|"
+    r"筛选|符合|所有|全部|每个|每一|排序|降序|升序|从高到低|从低到高|比较|对比|合计|总计|总额|总数|平均|一共|多少"
+    r"|\b(?:cheapest|most|least|highest|lowest|more than|less than|all|every|sort|total|average|compare)\b",
+    re.I,
+)
+
+
+async def _finish_review(turn, revision, prompt, payload, image, cmd):
+    """A judgment task's finish is checked once by the stronger model against the request,
+    the noted facts and the screen. It returns the finish unchanged, or a corrective step
+    that then goes through every guard; on any error the finish stands (the controller
+    still checks its evidence)."""
+    args = cmd.get("arguments") if isinstance(cmd.get("arguments"), dict) else cmd
+    proposed = {k: args.get(k) for k in ("summary", "evidence") if args.get(k)}
+    mark = decision_flow.lane.set("review")
+    try:
+        reviewed = await _current_decision(
+            turn,
+            revision,
+            prompt + decision_flow.FINISH_REVIEW_GUIDE,
+            {**payload, "proposed_finish": proposed},
+            image,
+            seconds=9.0,
+            limit=800,
+        )
+    except (DecisionError, TimeoutError, ProtocolFailure):
+        return None  # a failed review never ends the task
+    finally:
+        decision_flow.lane.reset(mark)
+    decision_flow.record(turn, "finish_review")
+    name = reviewed.get("name") if isinstance(reviewed, dict) else None
+    if not isinstance(name, str) or name == "finish" or reviewed.get("type") == "finish":
+        return None
+    decision_flow.record(turn, "finish_corrected")
+    return reviewed
+
+
 async def _route(turn, revision, prompt, payload, image, route, **options):
     """A fallback is a new inference on a still-current turn, never an input replay."""
     if route == "review":
@@ -1485,6 +1524,20 @@ class Planner:
                     )
                 else:
                     cmd = await request_json(prompt, payload, model_jpeg, seconds=6)
+                if (
+                    model_led
+                    and controller
+                    and prepared is None
+                    and isinstance(cmd, dict)
+                    and "finish" in (cmd.get("name"), cmd.get("type"))
+                    and getattr(turn, "_finish_reviewed", None) != revision
+                    and _REASONING.search(" ".join(str(x or "") for x in (self.goal, getattr(turn, "text", ""))))
+                ):
+                    turn._finish_reviewed = revision
+                    corrected = await _finish_review(turn, revision, prompt, payload, model_jpeg, cmd)
+                    turn.check()
+                    if corrected is not None:
+                        cmd = corrected
             except DecisionError as exc:
                 turn.check()
                 # A stalled or dropped request is transient: a long task may meet a few. A

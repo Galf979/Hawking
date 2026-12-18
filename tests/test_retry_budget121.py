@@ -305,3 +305,33 @@ async def test_progress_restores_the_re_read_budget(turn, monkeypatch):
     monkeypatch.setattr(planner, "request_json", model)
     await planner.Planner(t.text).continue_task(t)
     assert t.refreshes == 0
+
+
+@pytest.mark.asyncio
+async def test_a_judgment_finish_is_reviewed_once_and_can_be_corrected(turn, monkeypatch):
+    t = turn
+    t.text = "在商城里找到最便宜的无线耳机加入购物车"
+    seen = []
+
+    async def apply(calls):
+        (call,) = calls
+        seen.append(call.name)
+        t.trail.append((call.name, True))
+        if call.name in ("stop", "finish"):
+            t.result = {"mode": call.name}
+        return {"ok": True, "feedback": "控件已变化", "verified": True}
+
+    t.apply = apply
+    finish = command("finish", summary="已加入轻羽青春版 ¥189", evidence="购物车显示轻羽青春版")
+    model = AsyncMock(
+        side_effect=[
+            finish,
+            {**command("click_control", id=1), "notes": ["S1 ¥149 < 轻羽 ¥189，最便宜的是 S1"]},  # the review
+            command("stop", summary="已更正"),
+        ]
+    )
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert seen[0] == "click_control"  # the reviewed correction ran instead of the finish
+    review_prompt = model.await_args_list[1].args[0]
+    assert "复核结束结论" in review_prompt and "proposed_finish" in model.await_args_list[1].args[1]

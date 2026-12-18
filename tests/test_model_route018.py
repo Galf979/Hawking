@@ -145,3 +145,13 @@ async def test_verified_fill_counts_as_progress_but_not_full_completion(turn, ma
     assert bool(reply.get("progress")) is ok
     assert (reply["observation"]["changes"].get("verified_cells") == 1584) is ok
     assert not t.result and t.control.need_visual and t.control.need_result
+
+
+def test_the_default_profile_reviews_with_the_stronger_model():
+    with model_route.use_profile("realtime"):
+        assert decision_flow.model() == model_route.MODELS["deepseek"]
+        token = decision_flow.lane.set("review")
+        try:
+            assert decision_flow.model() == decision_flow.REVIEW
+        finally:
+            decision_flow.lane.reset(token)
