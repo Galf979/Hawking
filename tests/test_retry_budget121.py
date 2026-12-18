@@ -283,3 +283,25 @@ def test_refusals_count_toward_giving_up_only_in_a_row(turn):
 
     with pytest.raises(ProtocolFailure):
         c._reject("未派发")
+
+
+@pytest.mark.asyncio
+async def test_progress_restores_the_re_read_budget(turn, monkeypatch):
+    t = turn
+    t.refreshes = 2  # both re-reads used earlier in a long task
+    t.elements = {1: {"runtime_id": [11], "role": "edit", "name": "姓名"}}
+
+    async def apply(calls):
+        (call,) = calls
+        t.trail.append((call.name, True))
+        if call.name == "stop":
+            t.result = {"mode": "stop"}
+            return {"ok": True, "feedback": "已停止"}
+        t.snapshot = {**t.snapshot, "controls": [{"role": "edit", "name": "姓名", "value": "王小明"}]}
+        return {"ok": True, "feedback": "内容已核实", "verified": True, "progress": True}
+
+    t.apply = apply
+    model = AsyncMock(side_effect=[command("write_text", id=1, text="王小明"), command("stop", summary="已填")])
+    monkeypatch.setattr(planner, "request_json", model)
+    await planner.Planner(t.text).continue_task(t)
+    assert t.refreshes == 0

@@ -1928,6 +1928,9 @@ class Planner:
                 stalls = 0
                 read_credit = True
                 refreshed = redirected = False
+                if hasattr(turn, "refreshes"):
+                    # Two re-reads per stuck stretch, not per task: a long task meets more misses.
+                    turn.refreshes = 0
                 receipts.add(signature)
             views.add(view)
         reason = getattr(turn, "last_failure", "")
