@@ -1703,6 +1703,18 @@ class VirtualTurn(DesktopTurn):
         if (
             name == "click_control"
             and elem
+            and elem.get("role") == "combobox"
+            and elem.get("in_document")
+            and a.get("button", "left") == "left"
+            and r.model_led
+        ):
+            # An open web dropdown is a popup over the form: the next field is then "covered".
+            raise ValueError(
+                "这是网页下拉框，不用点开：用 write_text 把要选的选项文字传给它（同一个 id），会直接选中并回读。"
+            )
+        if (
+            name == "click_control"
+            and elem
             and elem.get("popup")
             and a.get("button", "left") == "left"
             and not a.get("modifiers")

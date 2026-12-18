@@ -345,3 +345,17 @@ async def test_ui_reads_wait_while_keys_are_landing():
     await task
     me.inspector.shutdown()
     assert order == ["typed", "read"]
+
+
+@pytest.mark.asyncio
+async def test_a_web_dropdown_is_chosen_not_clicked_open(monkeypatch):
+    r, t = make_turn()
+    t.elements = {3: dict(role="combobox", name="组合框", x=300, y=70, runtime_id=[1, 3], in_document=True)}
+    call = AsyncMock()
+    monkeypatch.setattr(si, "perform", call)
+    try:
+        with pytest.raises(ValueError, match="write_text"):
+            await t.dispatch_control("click_control", {"id": 3})
+        call.assert_not_awaited()
+    finally:
+        await r.shutdown()
