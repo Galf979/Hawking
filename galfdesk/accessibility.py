@@ -730,6 +730,58 @@ def _control_box(api, lib, hwnd, identity, scroll):
     return box.left, box.top, box.right, box.bottom
 
 
+_SHEET_LIMIT = 2400  # characters of cell text in one observation
+
+
+def sheet_cells(hwnd: int):
+    """The visible cells of the spreadsheet whose cell has the focus: address -> displayed text,
+    non-empty cells only, row by row. Read from the grid's own automation values, so counting
+    rows or reading numbers no longer depends on the picture. None outside a grid."""
+    return _query(_sheet_cells, hwnd)
+
+
+def _sheet_cells(api, lib, hwnd):
+    node = api.GetFocusedElement()
+    if not node or (node.CurrentClassName or "") not in _GRID_CELL_CLASSES:
+        return None
+    root = api.ElementFromHandle(hwnd)
+    if not root or node.CurrentProcessId not in _app_pids(hwnd, root.CurrentProcessId):
+        return None
+    grid = api.RawViewWalker.GetParentElement(node)
+    if not grid:
+        return None
+    request = api.CreateCacheRequest()
+    for prop in ("Name", "ValueValue", "ClassName"):
+        request.AddProperty(getattr(lib, f"UIA_{prop}PropertyId"))
+    items = grid.FindAllBuildCache(lib.TreeScope_Children, api.CreateTrueCondition(), request)
+    rows, used, last = {}, 0, (0, "")
+    for i in range(min(items.Length, 4000)):
+        item = items.GetElement(i)
+        if (item.CachedClassName or "") not in _GRID_CELL_CLASSES:
+            continue
+        address = (item.CachedName or "").strip()
+        match = re.match(r"^([A-Z]{1,3})([1-9][0-9]{0,6})$", address)
+        value = item.GetCachedPropertyValue(lib.UIA_ValueValuePropertyId)
+        if not match or not isinstance(value, str) or not value.strip():
+            continue
+        if _SENSITIVE.search(value):
+            return None  # never pass on a sheet that shows a password or a key
+        column, row = match.group(1), int(match.group(2))
+        text = value.strip()[:40]
+        used += len(text) + len(address) + 4
+        if used > _SHEET_LIMIT:
+            break
+        rows.setdefault(row, {})[column] = text
+        if (row, column) > last:
+            last = (row, column)
+    return {
+        "active": (node.CurrentName or "").strip(),
+        "rows": {str(r): rows[r] for r in sorted(rows)},
+        "last_filled_row": last[0] or None,
+        "truncated": used > _SHEET_LIMIT,
+    }
+
+
 def focused_field(hwnd: int):
     """Where typing would land now: the focused text field of this window, if any.
 

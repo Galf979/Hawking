@@ -312,3 +312,40 @@ def test_a_filled_cell_is_not_typed_over_unless_replacing(worker, monkeypatch):
     with pytest.raises(ValueError, match="A2 已有内容"):
         si._keys.__wrapped__(worker, WINDOW, None, {"text": "金额"}, 3, threading.Event())
     device.type_text.assert_not_called()
+
+
+def test_sheet_cells_lists_nonempty_visible_cells_row_by_row():
+    from types import SimpleNamespace as NS
+
+    from galfdesk import accessibility
+
+    class Items:
+        def __init__(self, cells):
+            self.cells = cells
+            self.Length = len(cells)
+
+        def GetElement(self, i):
+            name, value, cls = self.cells[i]
+            return NS(CachedName=name, CachedClassName=cls, GetCachedPropertyValue=lambda _id, v=value: v)
+
+    cells = [("A", None, "XLSpreadsheetHeader"), ("A1", "商品", "XLSpreadsheetCell"), ("B1", "单价", "XLSpreadsheetCell"),
+             ("A2", "商品1", "XLSpreadsheetCell"), ("B2", "12.5", "XLSpreadsheetCell"), ("C2", "", "XLSpreadsheetCell"),
+             ("A11", "商品10", "XLSpreadsheetCell"), ("D12", " ", "XLSpreadsheetCell")]
+    grid = NS(FindAllBuildCache=lambda scope, cond, req: Items(cells))
+    focus = NS(CurrentClassName="XLSpreadsheetCell", CurrentProcessId=7, CurrentName="A1")
+    api = NS(
+        GetFocusedElement=lambda: focus,
+        ElementFromHandle=lambda h: NS(CurrentProcessId=7),
+        RawViewWalker=NS(GetParentElement=lambda n: grid),
+        CreateCacheRequest=lambda: NS(AddProperty=lambda p: None),
+        CreateTrueCondition=lambda: None,
+    )
+    lib = NS(TreeScope_Children=2, UIA_NamePropertyId=1, UIA_ValueValuePropertyId=2, UIA_ClassNamePropertyId=3)
+    original = accessibility._app_pids
+    accessibility._app_pids = lambda hwnd, pid: {7}
+    try:
+        sheet = accessibility._sheet_cells(api, lib, 5)
+    finally:
+        accessibility._app_pids = original
+    assert sheet["active"] == "A1" and sheet["last_filled_row"] == 11
+    assert sheet["rows"] == {"1": {"A": "商品", "B": "单价"}, "2": {"A": "商品1", "B": "12.5"}, "11": {"A": "商品10"}}

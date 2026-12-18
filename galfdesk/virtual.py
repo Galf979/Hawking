@@ -985,6 +985,17 @@ class VirtualTurn(DesktopTurn):
                     # Lets the duplicate guards tell one id-less write from another field's.
                     self.focus_rid = tuple(focus.pop("runtime_id", ()) or ()) or None
                     view["focus"] = focus
+                if focus and focus.get("role") == "cell":
+                    # The visible cells with their displayed values: rows, totals and the
+                    # first empty row are read, not estimated from the picture.
+                    try:
+                        sheet = await asyncio.wait_for(
+                            r.ui_query(accessibility.sheet_cells, self.target["hwnd"]), 1.0
+                        )
+                    except (TimeoutError, ValueError, OSError, *accessibility._UI_ERROR):
+                        sheet = None
+                    if sheet:
+                        view["sheet"] = sheet
             if (
                 self.target
                 and self.rectangle
