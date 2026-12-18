@@ -336,12 +336,40 @@ def idle_seconds():
     return max(0, (win32api.GetTickCount() - win32api.GetLastInputInfo()) & 0xFFFFFFFF) / 1000
 
 
+def user_app_open():
+    """The user's own Galf Desk is open. Spoken tasks make no keyboard or mouse input, so idle
+    time alone would start a run in the middle of one."""
+    import os
+
+    import win32gui
+    import win32process
+
+    found = []
+
+    def visit(h, _):
+        if (
+            win32gui.IsWindowVisible(h)
+            and win32gui.GetWindowText(h).startswith("Galf Desk")
+            and win32process.GetWindowThreadProcessId(h)[1] != os.getpid()
+        ):
+            found.append(h)
+        return True
+
+    win32gui.EnumWindows(visit, None)
+    return bool(found)
+
+
 async def wait_idle(seconds):
-    shown = False
-    while idle_seconds() < seconds:
-        if not shown:
-            print(f"WAIT  等待你空闲 {seconds:.0f} 秒后开始（系统鼠标模式会使用真实光标）", flush=True)
-            shown = True
+    shown = None
+    while busy := "app" if user_app_open() else "idle" if idle_seconds() < seconds else None:
+        if shown != busy:
+            print(
+                "WAIT  你的 Galf Desk 开着，关掉后再开始（语音操作没有键鼠输入，不能只看空闲时间）"
+                if busy == "app"
+                else f"WAIT  等待你空闲 {seconds:.0f} 秒后开始（系统鼠标模式会使用真实光标）",
+                flush=True,
+            )
+            shown = busy
         await asyncio.sleep(1.0)
 
 
