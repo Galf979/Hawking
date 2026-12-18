@@ -386,3 +386,11 @@ def test_a_column_fill_is_not_a_row_record():
 
     words = sheet_scope._outside("把这张成绩表里 90 分及以上的学生姓名，按表里的顺序写到 E 列，从 E1 开始，然后保存。")
     assert not sheet_scope._entry(NS(row_locked=True), words)
+
+
+def test_a_one_pixel_landing_difference_is_not_a_takeover():
+    from galfdesk import physical_pointer
+
+    assert physical_pointer._near((100, 200), (101, 199))
+    assert not physical_pointer._near((100, 200), (104, 200))  # a hand on the mouse
+    assert not physical_pointer._near(None, (1, 1))

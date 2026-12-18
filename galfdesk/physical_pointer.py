@@ -20,6 +20,12 @@ from .background import _polyline
 _CHANGED = "目标窗口的身份、位置或前台状态已变化，未继续操作"
 _BLOCKED = "实际落点被其他窗口遮挡，未继续操作"
 _MOVED = "系统指针已偏离目标，未尝试移回"
+
+
+def _near(a, b):
+    """Within one pixel: SendInput's absolute coordinates can land a pixel off on a scaled
+    display. A hand on the mouse moves it much further than that."""
+    return a is not None and b is not None and abs(a[0] - b[0]) <= 1 and abs(a[1] - b[1]) <= 1
 _BUTTON_KEYS = {"left": C.VK_LBUTTON, "right": C.VK_RBUTTON, "middle": C.VK_MBUTTON}
 _WHEEL = ("scroll", "hscroll")
 _MODIFIERS = {
@@ -258,7 +264,7 @@ def _perform(
             ignored.update(_MODIFIERS[name])
         if _held(ignored):
             raise InterruptedError("检测到仍有按键或鼠标键按下，已停止本次操作")
-        if cursor is not None and win32api.GetCursorPos() != cursor:
+        if cursor is not None and not _near(win32api.GetCursorPos(), cursor):
             raise ValueError(_MOVED)
         if device.cancelled():
             raise InterruptedError("指针动作已取消")
@@ -278,12 +284,12 @@ def _perform(
         # only for our own destination, never issue a corrective second move.
         for _ in range(4):
             actual = win32api.GetCursorPos()
-            if actual == point:
+            if _near(actual, point):
                 return
-            if actual != previous:
+            if not _near(actual, previous):
                 raise ValueError(_MOVED)
             time.sleep(0.002)
-        if win32api.GetCursorPos() != point:
+        if not _near(win32api.GetCursorPos(), point):
             raise ValueError(_MOVED)
 
     def glide(start, goal):
